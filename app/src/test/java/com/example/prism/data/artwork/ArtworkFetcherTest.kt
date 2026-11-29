@@ -175,5 +175,148 @@ class ArtworkFetcherTest {
         org.junit.Assert.assertFalse(AlbumArtFetcher.hasRecentNegative(songKey))
         org.junit.Assert.assertTrue(AlbumArtFetcher.hasRecentNegative(otherSongKey))
     }
+
+    @Test
+    fun diskCache_writesFileArtworkAndServesFromDiskAfterSourceRemoved() = kotlinx.coroutines.runBlocking {
+        val app = org.robolectric.RuntimeEnvironment.getApplication()
+        val cacheDir = java.io.File(app.cacheDir, "test_coil_disk_${System.nanoTime()}").apply { mkdirs() }
+        val tempSourceFile = java.io.File(app.cacheDir, "test_cover_${System.nanoTime()}.png")
+        try {
+            // Write a minimal valid 2x2 PNG bitmap to temp file
+            val bmp = android.graphics.Bitmap.createBitmap(2, 2, android.graphics.Bitmap.Config.ARGB_8888)
+            java.io.FileOutputStream(tempSourceFile).use { out ->
+                bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
+            }
+            bmp.recycle()
+
+            val diskCache = coil3.disk.DiskCache.Builder()
+                .directory(okio.Path.Companion.run { cacheDir.absolutePath.toPath() })
+                .maxSizeBytes(4L * 1024 * 1024)
+                .build()
+
+            val song = com.example.prism.data.entity.Song(
+                id = "disk_1",
+                title = "Disk Song",
+                artist = "Artist",
+                album = "Album",
+                albumId = 10L,
+                mediaUri = "content://media/10",
+                artworkUri = "",
+                customArtworkUri = tempSourceFile.toURI().toString(),
+                duration = 120_000L,
+                dateModified = 1000L,
+            )
+            val key = SongArtworkKeyer().key(SongArtworkParams(song = song, size = 512), coil3.request.Options(app))
+            val options = coil3.request.Options(
+                context = app,
+                diskCacheKey = key,
+                diskCachePolicy = coil3.request.CachePolicy.ENABLED,
+            )
+
+            AlbumArtFetcher.clearNegativeCache()
+            val fetcher1 = AlbumArtFetcher(
+                albumId = song.albumId,
+                artworkUri = song.artworkUri,
+                customArtworkUri = song.customArtworkUri,
+                mediaUri = song.mediaUri,
+                context = app,
+                requestedSize = 512,
+                dateModified = song.dateModified,
+                options = options,
+                diskCache = diskCache,
+            )
+            val firstResult = fetcher1.fetch()
+            org.junit.Assert.assertTrue(firstResult is coil3.fetch.SourceFetchResult)
+            (firstResult as coil3.fetch.SourceFetchResult).source.close()
+
+            // Remove the original file; a subsequent fetch must still succeed purely from DiskCache
+            org.junit.Assert.assertTrue(tempSourceFile.delete())
+
+            val fetcher2 = AlbumArtFetcher(
+                albumId = song.albumId,
+                artworkUri = song.artworkUri,
+                customArtworkUri = song.customArtworkUri,
+                mediaUri = song.mediaUri,
+                context = app,
+                requestedSize = 512,
+                dateModified = song.dateModified,
+                options = options,
+                diskCache = diskCache,
+            )
+            val cachedResult = fetcher2.fetch()
+            org.junit.Assert.assertTrue(cachedResult is coil3.fetch.SourceFetchResult)
+            val sourceResult = cachedResult as coil3.fetch.SourceFetchResult
+            assertEquals(coil3.decode.DataSource.DISK, sourceResult.dataSource)
+            sourceResult.source.close()
+            diskCache.shutdown()
+        } finally {
+            tempSourceFile.delete()
+            cacheDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun networkFetch_readsAndClosesResponseCleanlyAndCachesToDisk() = kotlinx.coroutines.runBlocking {
+        val app = org.robolectric.RuntimeEnvironment.getApplication()
+        val cacheDir = java.io.File(app.cacheDir, "test_coil_net_${System.nanoTime()}").apply { mkdirs() }
+        val server = java.net.ServerSocket(0)
+        val payload = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+        val serverThread = Thread {
+            try {
+                server.accept().use { socket ->
+                    val reader = socket.getInputStream().bufferedReader()
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        if (line.isEmpty()) break
+                    }
+                    val header = "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: ${payload.size}\r\nConnection: close\r\n\r\n"
+                    socket.getOutputStream().write(header.toByteArray())
+                    socket.getOutputStream().write(payload)
+                    socket.getOutputStream().flush()
+                }
+            } catch (_: Exception) { }
+        }.apply { start() }
+
+        try {
+            val diskCache = coil3.disk.DiskCache.Builder()
+                .directory(okio.Path.Companion.run { cacheDir.absolutePath.toPath() })
+                .maxSizeBytes(4L * 1024 * 1024)
+                .build()
+            val url = "http://127.0.0.1:${server.localPort}/cover.png"
+            val diskKey = "net_test_key_${server.localPort}"
+            val options = coil3.request.Options(
+                context = app,
+                diskCacheKey = diskKey,
+                diskCachePolicy = coil3.request.CachePolicy.ENABLED,
+            )
+            AlbumArtFetcher.clearNegativeCache()
+            val fetcher = AlbumArtFetcher(
+                albumId = 99L,
+                artworkUri = "",
+                customArtworkUri = url,
+                mediaUri = "content://media/99",
+                context = app,
+                requestedSize = 512,
+                dateModified = 2000L,
+                options = options,
+                diskCache = diskCache,
+            )
+            val result = fetcher.fetch()
+            org.junit.Assert.assertTrue(result is coil3.fetch.SourceFetchResult)
+            val sourceResult = result as coil3.fetch.SourceFetchResult
+            assertEquals(coil3.decode.DataSource.NETWORK, sourceResult.dataSource)
+            sourceResult.source.close()
+
+            // Verify DiskCache snapshot was populated from network bytes
+            diskCache.openSnapshot(diskKey).use { snap ->
+                org.junit.Assert.assertNotNull(snap)
+            }
+            diskCache.shutdown()
+        } finally {
+            server.close()
+            serverThread.join(2_000)
+            cacheDir.deleteRecursively()
+        }
+    }
 }
 

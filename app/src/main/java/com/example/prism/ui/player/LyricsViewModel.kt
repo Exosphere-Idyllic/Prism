@@ -2,6 +2,8 @@ package com.example.prism.ui.player
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.prism.core.util.DefaultDispatcherProvider
+import com.example.prism.core.util.DispatcherProvider
 import com.example.prism.data.entity.Song
 import com.example.prism.domain.model.LyricsSource
 import com.example.prism.domain.model.SongLyrics
@@ -19,6 +21,7 @@ import kotlinx.coroutines.launch
  */
 class LyricsViewModel(
     private val lyricsRepository: LyricsRepository,
+    private val dispatchers: DispatcherProvider = DefaultDispatcherProvider(),
 ) : ViewModel() {
 
     private val _songLyrics = MutableStateFlow<SongLyrics?>(null)
@@ -41,7 +44,7 @@ class LyricsViewModel(
 
         currentSongId = song.id
         loadJob?.cancel()
-        loadJob = viewModelScope.launch {
+        loadJob = viewModelScope.launch(dispatchers.main) {
             val lyrics = lyricsRepository.getLyrics(song)
             if (currentSongId == song.id) {
                 _songLyrics.value = lyrics
@@ -55,7 +58,7 @@ class LyricsViewModel(
     }
 
     fun setCustomLyricsUri(song: Song, uri: String) {
-        viewModelScope.launch {
+        viewModelScope.launch(dispatchers.main) {
             lyricsRepository.setCustomLyricsUri(song.id, uri)
             // Reload lyrics after updating custom URI
             currentSongId = null

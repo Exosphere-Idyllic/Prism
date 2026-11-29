@@ -15,11 +15,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.prism.R
@@ -28,7 +29,6 @@ import com.example.prism.data.entity.Artist
 import com.example.prism.domain.model.PlaylistWithCount
 import com.example.prism.domain.repository.PlaylistRepository
 import com.example.prism.ui.components.AlbumArtwork
-
 import com.example.prism.ui.theme.AppAccentBg
 import com.example.prism.ui.theme.AppAccentSoft
 import com.example.prism.ui.theme.AppDeleteTint
@@ -36,11 +36,13 @@ import com.example.prism.ui.theme.AppSurface
 import com.example.prism.ui.theme.AppTextPrimary
 import com.example.prism.ui.theme.AppTextSecondary
 import com.example.prism.ui.theme.AppTrackBg
+import com.example.prism.ui.theme.PrismTheme
+import kotlinx.collections.immutable.ImmutableList
 
 @Composable
 fun AlbumGridItem(
     album: Album,
-    defaultCoverPainters: List<androidx.compose.ui.graphics.painter.Painter>? = null,
+    defaultCoverPainters: ImmutableList<Painter>? = null,
     onClick: () -> Unit,
 ) {
     Column(
@@ -159,6 +161,24 @@ fun PlaylistListItem(
     }
 }
 
+@Preview(showBackground = true, backgroundColor = 0xFF0A0A0F, widthDp = 200)
+@Composable
+private fun AlbumGridItemPreview() {
+    PrismTheme {
+        AlbumGridItem(
+            album = Album(
+                id = 1L,
+                albumName = "Currents",
+                artist = "Tame Impala",
+                coverPath = "",
+                songCount = 13,
+                customCoverUri = "",
+            ),
+            onClick = {},
+        )
+    }
+}
+
 @Composable
 fun ArtistListItem(
     artist: Artist,
@@ -204,5 +224,38 @@ fun ArtistListItem(
                 fontSize = 12.sp
             )
         }
+    }
+}
+
+@Preview(showBackground = true, backgroundColor = 0xFF0A0A0F, widthDp = 340)
+@Composable
+private fun PlaylistListItemPreview() {
+    PrismTheme {
+        PlaylistListItem(
+            playlist = PlaylistWithCount(
+                id = 1L,
+                name = "Late Night Synth",
+                createdAt = 0L,
+                updatedAt = 0L,
+                songCount = 18,
+            ),
+            onClick = {},
+            onDelete = {},
+        )
+    }
+}
+
+@Preview(showBackground = true, backgroundColor = 0xFF0A0A0F, widthDp = 340)
+@Composable
+private fun ArtistListItemPreview() {
+    PrismTheme {
+        ArtistListItem(
+            artist = Artist(
+                name = "Tame Impala",
+                songCount = 24,
+                albumCount = 4,
+            ),
+            onClick = {},
+        )
     }
 }

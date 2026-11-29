@@ -1,6 +1,5 @@
 package com.example.prism.ui.components
 
-import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -9,7 +8,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BrokenImage
@@ -21,23 +19,22 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.prism.R
+import com.example.prism.data.artwork.ArtworkStorage
+import com.example.prism.ui.theme.*
 import com.skydoves.landscapist.ImageOptions
 import com.skydoves.landscapist.coil3.CoilImage
 import com.skydoves.landscapist.components.rememberImageComponent
 import com.skydoves.landscapist.crossfade.CrossfadePlugin
-import com.example.prism.R
-import com.example.prism.ui.theme.*
-
-import com.example.prism.data.artwork.ArtworkStorage
 import kotlinx.coroutines.launch
 
 /**
@@ -128,14 +125,16 @@ fun EditArtworkDialog(
                             color = AppAccentSoft,
                             strokeWidth = 3.dp
                         )
-                    } else if (selectedUri.isNotEmpty()) {
+                    } else if (selectedUri.isNotEmpty() && !LocalInspectionMode.current) {
                         CoilImage(
                             imageModel = { selectedUri },
                             modifier = Modifier.fillMaxSize(),
-                            imageOptions = ImageOptions(
-                                contentScale = ContentScale.Crop,
-                                contentDescription = stringResource(R.string.preview),
-                            ),
+                            imageOptions = remember {
+                                ImageOptions(
+                                    contentScale = ContentScale.Crop,
+                                    contentDescription = null,
+                                )
+                            },
                             component = rememberImageComponent {
                                 +CrossfadePlugin(duration = 300)
                             },
@@ -215,32 +214,16 @@ fun EditArtworkDialog(
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium
                     )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(AppSurface2)
-                            .padding(horizontal = 12.dp, vertical = 10.dp)
-                    ) {
-                        if (urlInput.isEmpty()) {
-                            Text(
-                                text = stringResource(R.string.image_url_hint),
-                                color = AppTextSecondary.copy(alpha = 0.5f),
-                                fontSize = 13.sp
-                            )
-                        }
-                        BasicTextField(
-                            value = urlInput,
-                            onValueChange = { input ->
-                                urlInput = input
-                                selectedUri = input.trim()
-                            },
-                            singleLine = true,
-                            textStyle = TextStyle(color = AppTextPrimary, fontSize = 13.sp),
-                            cursorBrush = SolidColor(AppAccentSoft),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
+                    PrismTextField(
+                        value = urlInput,
+                        onValueChange = { input ->
+                            urlInput = input
+                            selectedUri = input.trim()
+                        },
+                        placeholder = stringResource(R.string.image_url_hint),
+                        fontSize = 13.sp,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
 
                 // Option 3: Reset to Default (if custom URI is present)
@@ -293,4 +276,17 @@ fun EditArtworkDialog(
         },
         containerColor = AppSurface
     )
+}
+
+@Preview(showBackground = true, backgroundColor = 0xFF0A0A0F)
+@Composable
+private fun EditArtworkDialogPreview() {
+    PrismTheme {
+        EditArtworkDialog(
+            title = "Currents — Tame Impala",
+            currentCustomUri = "",
+            onSave = {},
+            onDismiss = {},
+        )
+    }
 }

@@ -10,11 +10,11 @@ import androidx.room.PrimaryKey
 @Entity(
     tableName = "songs",
     indices = [
-        Index(value = ["title"]),
-        Index(value = ["artist"]),
+        Index(value = ["title", "id"]),
         Index(value = ["album"]),
-        Index(value = ["albumId"]),
         Index(value = ["dateModified"]),
+        Index(value = ["albumId", "track", "title"]),
+        Index(value = ["artist", "title"]),
     ]
 )
 data class Song(

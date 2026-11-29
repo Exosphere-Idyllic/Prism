@@ -6,6 +6,7 @@ import androidx.paging.PagingData
 import androidx.paging.cachedIn
 import com.example.prism.core.util.DefaultDispatcherProvider
 import com.example.prism.core.util.DispatcherProvider
+import com.example.prism.data.entity.Album
 import com.example.prism.data.entity.Song
 import com.example.prism.domain.repository.LibraryRepository
 import com.example.prism.domain.repository.PlaylistRepository
@@ -57,9 +58,10 @@ class LibraryViewModel(
         }
         .cachedIn(viewModelScope)
 
-    // SharingStarted.WhileSubscribed(30_000) keeps the query alive for 30s after the tab
-    // is unselected. This guarantees that switching between tabs within 30 seconds never triggers
-    // a fresh Room query or loading flash, while releasing Room observer resources when not in use.
+    // SharingStarted.WhileSubscribed(5_000) keeps the query alive for 5s after the tab
+    // is unselected. This is enough to cover a quick tab switch without triggering a fresh
+    // Room query or loading flash, while releasing Room observer resources sooner than the
+    // previous 30 s timeout — reducing idle CPU and memory overhead.
     @OptIn(ExperimentalCoroutinesApi::class, kotlinx.coroutines.FlowPreview::class)
     val albumsFlow = _searchQuery
         .debounce(::searchDebounce)
@@ -68,7 +70,7 @@ class LibraryViewModel(
         }
         .map { it.toImmutableList() }
         .distinctUntilChanged()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(30_000), persistentListOf())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), persistentListOf())
 
     @OptIn(ExperimentalCoroutinesApi::class, kotlinx.coroutines.FlowPreview::class)
     val artistsFlow = _searchQuery
@@ -78,11 +80,11 @@ class LibraryViewModel(
         }
         .map { it.toImmutableList() }
         .distinctUntilChanged()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(30_000), persistentListOf())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), persistentListOf())
 
     val playlistsWithCountsFlow = playlistRepository.playlistsWithCountsFlow
         .map { it.toImmutableList() }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(30_000), persistentListOf())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), persistentListOf())
 
     val favoriteSongIds: StateFlow<ImmutableSet<String>> = playlistRepository.getFavoriteSongIds()
         .map { it.toImmutableSet() }
@@ -118,6 +120,10 @@ class LibraryViewModel(
     fun getSongsForPlaylist(id: Long) = playlistRepository.getSongsForPlaylist(id)
     fun getSongsByAlbum(id: Long) = libraryRepository.getSongsByAlbum(id)
     fun getSongsByArtist(name: String) = libraryRepository.getSongsByArtist(name)
+
+    fun getAlbumById(id: Long): Flow<Album?> = albumsFlow
+        .map { list -> list.firstOrNull { it.id == id } }
+        .distinctUntilChanged()
 
     fun updateSongArtwork(songId: String, artworkUri: String) {
         viewModelScope.launch(dispatchers.io) {

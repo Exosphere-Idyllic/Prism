@@ -34,6 +34,11 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.Prism">
 
+        <!-- Enables Macrobenchmark profiling of non-debuggable (benchmark/release) builds without root -->
+        <profileable
+            android:shell="true"
+            tools:targetApi="q" />
+
         <!--
             launchMode=singleTop + onNewIntent en MainActivity: evita recrear
             la Activity cuando el usuario vuelve desde la notificación.

@@ -1,5 +1,6 @@
 package com.example.prism.ui.player
 
+import androidx.compose.animation.Animatable
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -8,25 +9,20 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Album
-import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -40,10 +36,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -53,24 +53,23 @@ import com.example.prism.data.entity.Song
 import com.example.prism.domain.model.LyricsSource
 import com.example.prism.domain.model.SongLyrics
 import com.example.prism.player.ProgressState
+import com.example.prism.ui.components.ArtworkEditBadge
 import com.example.prism.ui.components.EditArtworkDialog
 import com.example.prism.ui.components.PlayerSongArtwork
+import com.example.prism.ui.components.PrismCircleIconButton
+import com.example.prism.ui.components.PrismScreenTopBar
 import com.example.prism.ui.library.LibraryViewModel
 import com.example.prism.ui.player.components.LyricsDisplay
 import com.example.prism.ui.player.components.PlaybackControls
 import com.example.prism.ui.player.components.PlaybackProgress
-import com.example.prism.ui.theme.AppAccentSoft
+import com.example.prism.ui.theme.AppBgBottom
+import com.example.prism.ui.theme.AppBgTop
 import com.example.prism.ui.theme.AppSurface2
 import com.example.prism.ui.theme.AppTextPrimary
 import com.example.prism.ui.theme.AppTextSecondary
-import com.example.prism.ui.theme.AppBgTop
-import com.example.prism.ui.theme.AppBgBottom
-import com.example.prism.ui.theme.PlayerBackgroundBrush
-import androidx.compose.animation.Animatable
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Brush
+import com.example.prism.ui.theme.PrismTheme
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.launch
 import org.koin.androidx.compose.koinViewModel
 
 @Composable
@@ -93,6 +92,17 @@ fun PlayerScreen(
         lyricsViewModel.loadLyrics(currentSong)
     }
 
+    val onSelectLyricsSource = remember(lyricsViewModel) {
+        { source: LyricsSource -> lyricsViewModel.selectSource(source) }
+    }
+    val onPlayPauseToggle = remember(viewModel) { { viewModel.togglePlayPause() } }
+    val onNext = remember(viewModel) { { viewModel.next() } }
+    val onPrevious = remember(viewModel) { { viewModel.previous() } }
+    val onToggleShuffle = remember(viewModel) { { viewModel.toggleShuffle() } }
+    val onToggleRepeat = remember(viewModel) { { viewModel.toggleRepeatMode() } }
+    val onSeek = remember(viewModel) { { ms: Long -> viewModel.seekTo(ms) } }
+    val onEditArtwork = remember { { showEditArtworkDialog = true } }
+
     PlayerContent(
         currentSong = currentSong,
         isPlaying = isPlaying,
@@ -100,21 +110,18 @@ fun PlayerScreen(
         repeatMode = repeatMode,
         progressState = viewModel.progressState,
         songLyrics = songLyrics,
-        onSelectLyricsSource = { lyricsViewModel.selectSource(it) },
+        onSelectLyricsSource = onSelectLyricsSource,
         onBack = onBack,
         onNavigateToEqualizer = onNavigateToEqualizer,
-        onPlayPauseToggle = { viewModel.togglePlayPause() },
-        onNext = { viewModel.next() },
-        onPrevious = { viewModel.previous() },
-        onToggleShuffle = { viewModel.toggleShuffle() },
-        onToggleRepeat = { viewModel.toggleRepeatMode() },
-        onSeek = { ms -> viewModel.seekTo(ms) },
-        onEditArtwork = { showEditArtworkDialog = true },
+        onPlayPauseToggle = onPlayPauseToggle,
+        onNext = onNext,
+        onPrevious = onPrevious,
+        onToggleShuffle = onToggleShuffle,
+        onToggleRepeat = onToggleRepeat,
+        onSeek = onSeek,
+        onEditArtwork = onEditArtwork,
         modifier = modifier,
     )
-
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val coroutineScope = androidx.compose.runtime.rememberCoroutineScope()
 
     if (showEditArtworkDialog && currentSong != null) {
         val song = currentSong!!
@@ -122,12 +129,7 @@ fun PlayerScreen(
             title = song.title,
             currentCustomUri = song.customArtworkUri,
             onSave = { uri ->
-                val oldUri = song.customArtworkUri
-                if (oldUri.isNotEmpty() && oldUri != uri) {
-                    coroutineScope.launch {
-                        com.example.prism.data.artwork.ArtworkStorage.deleteIfInternalFile(context, oldUri)
-                    }
-                }
+                // Old internal file cleanup runs non-cancellably inside LibraryRepositoryImpl
                 libraryViewModel.updateSongArtwork(song.id, uri)
             },
             onDismiss = { showEditArtworkDialog = false }
@@ -164,34 +166,35 @@ fun PlayerContent(
     var showLyrics by remember { mutableStateOf(false) }
 
     // Use Animatable so the color transition runs purely in the draw phase.
-    // Reading animatedTopColor.value inside drawBehind skips composition and layout
-    // entirely during the 600ms background animation — no recomposition occurs.
     val animatedTopColor = remember { Animatable(AppBgTop) }
-
-    // targetBgColor is the only state written from the palette callback.
-    // A LaunchedEffect observes it and drives the Animatable via animateTo (suspend).
     var targetBgColor by remember { mutableStateOf(AppBgTop) }
     val onPrimaryColorExtracted: (Color) -> Unit = remember {
         { color ->
             targetBgColor = color.copy(alpha = 0.35f)
         }
     }
-    LaunchedEffect(currentSong?.id) {
-        targetBgColor = AppBgTop
-        animatedTopColor.snapTo(AppBgTop)
+    if (!LocalInspectionMode.current) {
+        LaunchedEffect(currentSong?.id) {
+            targetBgColor = AppBgTop
+            animatedTopColor.snapTo(AppBgTop)
+        }
+        LaunchedEffect(targetBgColor) {
+            animatedTopColor.animateTo(
+                targetValue = targetBgColor,
+                animationSpec = tween(durationMillis = 600, easing = FastOutSlowInEasing),
+            )
+        }
     }
-    LaunchedEffect(targetBgColor) {
-        animatedTopColor.animateTo(
-            targetValue = targetBgColor,
-            animationSpec = tween(durationMillis = 600, easing = FastOutSlowInEasing),
-        )
+
+    val toggleLyrics = remember { { showLyrics = !showLyrics } }
+    val currentPositionProvider = remember(progressState) {
+        { progressState.value.currentPosition }
     }
 
     Box(
         modifier = modifier
             .fillMaxSize()
             .drawBehind {
-                // Read animatedTopColor.value here in the draw phase — no recomposition triggered.
                 drawRect(
                     brush = Brush.verticalGradient(
                         colors = listOf(animatedTopColor.value, AppBgBottom)
@@ -208,75 +211,25 @@ fun PlayerContent(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             // ── Top bar ────────────────────────────────────────────────────
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                IconButton(
-                    onClick = { currentOnBack() },
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(AppSurface2),
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = stringResource(R.string.cd_back),
-                        tint = AppTextPrimary,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-
-                Text(
-                    text = stringResource(R.string.now_playing_uppercase),
-                    color = AppTextSecondary,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    letterSpacing = 1.5.sp,
-                )
-
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    // Equalizer Navigation Button
-                    IconButton(
+            PrismScreenTopBar(
+                title = stringResource(R.string.now_playing_uppercase),
+                onBack = { currentOnBack() },
+                trailingContent = {
+                    PrismCircleIconButton(
+                        icon = Icons.Default.Tune,
+                        contentDescription = stringResource(R.string.cd_equalizer),
                         onClick = onNavigateToEqualizer,
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(AppSurface2),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Tune,
-                            contentDescription = stringResource(R.string.cd_equalizer),
-                            tint = AppTextPrimary,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-
-                    // Toggle between Artwork and Lyrics
-                    IconButton(
-                        onClick = { showLyrics = !showLyrics },
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(if (showLyrics) AppAccentSoft.copy(alpha = 0.2f) else AppSurface2),
-                    ) {
-                        Icon(
-                            imageVector = if (showLyrics) Icons.Default.Album else Icons.Default.Lyrics,
-                            contentDescription = stringResource(
-                                if (showLyrics) R.string.cd_artwork else R.string.cd_lyrics,
-                            ),
-                            tint = if (showLyrics) AppAccentSoft else AppTextPrimary,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                }
-            }
+                    )
+                    PrismCircleIconButton(
+                        icon = if (showLyrics) Icons.Default.Album else Icons.Default.Lyrics,
+                        contentDescription = stringResource(
+                            if (showLyrics) R.string.cd_artwork else R.string.cd_lyrics,
+                        ),
+                        isActive = showLyrics,
+                        onClick = toggleLyrics,
+                    )
+                },
+            )
 
             Spacer(modifier = Modifier.height(8.dp))
 
@@ -295,79 +248,18 @@ fun PlayerContent(
                     if (isLyricsVisible) {
                         LyricsDisplay(
                             songLyrics = songLyrics,
-                            currentPositionProvider = { progressState.value.currentPosition },
+                            currentPositionProvider = currentPositionProvider,
                             onSelectSource = onSelectLyricsSource,
                             onSeekTo = onSeek,
                             modifier = Modifier.fillMaxSize(),
                         )
                     } else {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center,
-                            modifier = Modifier.fillMaxSize(),
-                        ) {
-                            Crossfade(
-                                targetState = currentSong,
-                                animationSpec = tween(400, easing = FastOutSlowInEasing),
-                                label = "albumArtCrossfade",
-                            ) { crossfadeSong ->
-                                Box(
-                                    modifier = Modifier
-                                        .size(300.dp)
-                                        .shadow(32.dp, RoundedCornerShape(24.dp))
-                                        .clip(RoundedCornerShape(24.dp))
-                                        .background(AppSurface2)
-                                        .clickable { onEditArtwork() },
-                                ) {
-                                    PlayerSongArtwork(
-                                        song = crossfadeSong,
-                                        contentDescription = stringResource(R.string.cd_album_art),
-                                        onPrimaryColorExtracted = onPrimaryColorExtracted,
-                                        modifier = Modifier.fillMaxSize(),
-                                    )
-                                    // Edit badge in bottom-end corner
-                                    Box(
-                                        modifier = Modifier
-                                            .align(Alignment.BottomEnd)
-                                            .padding(12.dp)
-                                            .size(36.dp)
-                                            .clip(CircleShape)
-                                            .background(AppSurface2.copy(alpha = 0.85f)),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Edit,
-                                            contentDescription = stringResource(R.string.cd_edit_artwork),
-                                            tint = AppTextPrimary,
-                                            modifier = Modifier.size(18.dp),
-                                        )
-                                    }
-                                }
-                            }
-
-                            Spacer(modifier = Modifier.height(28.dp))
-
-                            Text(
-                                text = currentSong?.title ?: stringResource(R.string.no_song_playing),
-                                color = AppTextPrimary,
-                                fontSize = 22.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = artistText,
-                                color = AppTextSecondary,
-                                fontSize = 14.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
+                        PlayerArtworkStage(
+                            currentSong = currentSong,
+                            artistText = artistText,
+                            onPrimaryColorExtracted = onPrimaryColorExtracted,
+                            onEditArtwork = onEditArtwork,
+                        )
                     }
                 }
             }
@@ -396,5 +288,115 @@ fun PlayerContent(
 
             Spacer(modifier = Modifier.height(20.dp))
         }
+    }
+}
+
+@Composable
+private fun PlayerArtworkStage(
+    currentSong: Song?,
+    artistText: String,
+    onPrimaryColorExtracted: (Color) -> Unit,
+    onEditArtwork: () -> Unit,
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        Crossfade(
+            targetState = currentSong,
+            animationSpec = tween(400, easing = FastOutSlowInEasing),
+            label = "albumArtCrossfade",
+            modifier = Modifier
+                .weight(1f, fill = false)
+                .sizeIn(maxWidth = 300.dp, maxHeight = 300.dp)
+                .aspectRatio(1f),
+        ) { crossfadeSong ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .shadow(32.dp, RoundedCornerShape(24.dp))
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(AppSurface2)
+                    .clickable(onClick = onEditArtwork),
+            ) {
+                PlayerSongArtwork(
+                    song = crossfadeSong,
+                    contentDescription = stringResource(R.string.cd_album_art),
+                    onPrimaryColorExtracted = onPrimaryColorExtracted,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                ArtworkEditBadge(
+                    contentDescription = stringResource(R.string.cd_edit_artwork),
+                    badgeSize = 36.dp,
+                    iconSize = 18.dp,
+                    containerColor = AppSurface2.copy(alpha = 0.85f),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(12.dp),
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(28.dp))
+
+        Text(
+            text = currentSong?.title ?: stringResource(R.string.no_song_playing),
+            color = AppTextPrimary,
+            fontSize = 22.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = artistText,
+            color = AppTextSecondary,
+            fontSize = 14.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+@Preview(showBackground = true, showSystemUi = false, widthDp = 390, heightDp = 844)
+@Composable
+private fun PlayerContentPreview() {
+    val progressFlow = remember {
+        MutableStateFlow(
+            ProgressState(currentPosition = 95_000L, duration = 243_000L)
+        )
+    }
+    PrismTheme {
+        PlayerContent(
+            currentSong = Song(
+                id = "preview_player",
+                title = "Let It Happen",
+                artist = "Tame Impala",
+                album = "Currents",
+                albumId = 3L,
+                mediaUri = "",
+                artworkUri = "",
+                duration = 467_000L,
+                dateModified = 0L,
+            ),
+            isPlaying = true,
+            shuffleEnabled = false,
+            repeatMode = 0,
+            progressState = progressFlow,
+            songLyrics = null,
+            onSelectLyricsSource = {},
+            onBack = {},
+            onPlayPauseToggle = {},
+            onNext = {},
+            onPrevious = {},
+            onToggleShuffle = {},
+            onToggleRepeat = {},
+            onSeek = {},
+        )
     }
 }

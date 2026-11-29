@@ -7,28 +7,19 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
-import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil3.SingletonImageLoader
-import coil3.request.ImageRequest
 import com.example.prism.R
-import com.example.prism.data.artwork.AlbumArtFetcher
-import com.example.prism.data.artwork.SongArtworkParams
 import com.example.prism.data.entity.Song
 import com.example.prism.ui.theme.*
 import kotlinx.collections.immutable.ImmutableList
@@ -40,29 +31,14 @@ fun DetailTopBar(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        IconButton(onClick = onBack) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                contentDescription = stringResource(R.string.cd_back),
-                tint = AppTextPrimary
-            )
-        }
-        Spacer(modifier = Modifier.width(8.dp))
-        Text(
-            text = title,
-            color = AppTextPrimary,
-            fontSize = 18.sp,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-    }
+    PrismScreenTopBar(
+        title = title,
+        onBack = onBack,
+        centeredTitle = false,
+        letterSpacing = 0.sp,
+        titleSize = 18.sp,
+        modifier = modifier.padding(horizontal = 16.dp),
+    )
 }
 
 @Composable
@@ -126,45 +102,31 @@ fun DetailSongList(
     onFavoriteToggle: (Song) -> Unit,
     modifier: Modifier = Modifier,
     listState: LazyListState = rememberLazyListState(),
+    headerContent: (@Composable () -> Unit)? = null,
     trailingAction: (@Composable (Song) -> Unit)? = null,
 ) {
-    val context = LocalContext.current
-    val imageLoader = remember(context) { SingletonImageLoader.get(context) }
     val defaultCoverPainters = rememberDefaultCoverPainters()
+    val itemLabels = rememberSongListItemLabels()
 
-    // Prefetch upcoming images into Coil's memory/disk cache ahead of scrolling.
-    LaunchedEffect(listState, imageLoader, songs.size) {
-        var lastPrefetchedUpTo = -1
-        snapshotFlow { listState.firstVisibleItemIndex }
-            .distinctUntilChanged()
-            .collect { firstIndex ->
-                if (firstIndex < 0) return@collect
-                val visibleCount = listState.layoutInfo.visibleItemsInfo.size.coerceAtLeast(8)
-                // If user scrolled up significantly, adjust prefetch horizon so scrolling back down triggers prefetch
-                if (firstIndex < lastPrefetchedUpTo - visibleCount - 6) {
-                    lastPrefetchedUpTo = firstIndex + visibleCount
-                }
-                val prefetchTarget = (firstIndex + visibleCount + 6).coerceAtMost(songs.size - 1)
-                if (prefetchTarget <= lastPrefetchedUpTo) return@collect
-                val start = (firstIndex + visibleCount).coerceAtMost(prefetchTarget)
-                for (i in start..prefetchTarget) {
-                    val nextSong = songs.getOrNull(i) ?: continue
-                    val prefetchRequest = ImageRequest.Builder(context)
-                        .data(SongArtworkParams(song = nextSong, size = AlbumArtFetcher.MASTER_ARTWORK_SIZE))
-                        .size(160)
-                        .build()
-                    imageLoader.enqueue(prefetchRequest)
-                }
-                lastPrefetchedUpTo = prefetchTarget
-            }
-    }
+    SongArtworkPrefetchEffect(
+        listState = listState,
+        itemCount = songs.size,
+        songAt = { index -> songs.getOrNull(index) },
+    )
 
     LazyColumn(
         state = listState,
-        modifier = modifier.fillMaxWidth(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .navigationBarsPadding(),
+        contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
+        if (headerContent != null) {
+            item(key = "detail_hero_header", contentType = "hero") {
+                headerContent()
+            }
+        }
         items(
             items = songs,
             key = { it.id },
@@ -182,8 +144,17 @@ fun DetailSongList(
                 onSongSelected = onSongSelected,
                 onFavoriteToggle = onFavoriteToggle,
                 defaultCoverPainters = defaultCoverPainters,
-                customTrailingAction = trailingAction
+                customTrailingAction = trailingAction,
+                labels = itemLabels,
             )
         }
+    }
+}
+
+@Preview(showBackground = true, backgroundColor = 0xFF0A0A0F, widthDp = 360)
+@Composable
+private fun DetailTopBarPreview() {
+    PrismTheme {
+        DetailTopBar(title = "Currents", onBack = {})
     }
 }

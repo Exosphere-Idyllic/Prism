@@ -11,11 +11,12 @@ import coil3.request.ImageRequest
 import coil3.request.SuccessResult
 import coil3.request.allowHardware
 import coil3.toBitmap
+import com.example.prism.core.util.DefaultDispatcherProvider
+import com.example.prism.core.util.DispatcherProvider
 import com.example.prism.data.artwork.AlbumArtFetcher
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
 /**
@@ -36,6 +37,7 @@ import kotlinx.coroutines.launch
 class CoilBitmapLoader(
     private val context: Context,
     private val scope: CoroutineScope,
+    private val dispatchers: DispatcherProvider = DefaultDispatcherProvider(),
 ) : BitmapLoader {
 
     override fun supportsMimeType(mimeType: String): Boolean =
@@ -43,7 +45,7 @@ class CoilBitmapLoader(
 
     override fun decodeBitmap(data: ByteArray): ListenableFuture<Bitmap> {
         val future = SettableFuture.create<Bitmap>()
-        val job = scope.launch(Dispatchers.IO) {
+        val job = scope.launch(dispatchers.io) {
             try {
                 val imageLoader = SingletonImageLoader.get(context)
                 val request = ImageRequest.Builder(context)
@@ -73,7 +75,7 @@ class CoilBitmapLoader(
 
     override fun loadBitmap(uri: Uri): ListenableFuture<Bitmap> {
         val future = SettableFuture.create<Bitmap>()
-        val job = scope.launch(Dispatchers.IO) {
+        val job = scope.launch(dispatchers.io) {
             try {
                 val imageLoader = SingletonImageLoader.get(context)
                 val request = ImageRequest.Builder(context)

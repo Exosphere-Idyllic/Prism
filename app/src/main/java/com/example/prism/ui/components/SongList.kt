@@ -17,6 +17,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -25,16 +26,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.paging.compose.LazyPagingItems
 import androidx.paging.compose.itemContentType
 import androidx.paging.compose.itemKey
 import com.example.prism.R
 import com.example.prism.data.entity.Song
+import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableSet
 
 import com.example.prism.ui.theme.AppAccentBg
@@ -46,17 +50,32 @@ import com.example.prism.ui.theme.AppSurface3
 import com.example.prism.ui.theme.AppTextPrimary
 import com.example.prism.ui.theme.AppTextSecondary
 
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.snapshotFlow
-import androidx.compose.ui.platform.LocalContext
-import coil3.SingletonImageLoader
-import coil3.request.ImageRequest
-import com.example.prism.data.artwork.AlbumArtFetcher
-import com.example.prism.data.artwork.SongArtworkParams
-import kotlinx.coroutines.FlowPreview
-import kotlinx.coroutines.flow.debounce
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlin.time.Duration.Companion.milliseconds
+@Immutable
+data class SongListItemLabels(
+    val albumArtDesc: String,
+    val favoriteDesc: String,
+    val moreOptionsDesc: String,
+    val addToPlaylistLabel: String,
+    val changeArtworkLabel: String,
+)
+
+@Composable
+fun rememberSongListItemLabels(): SongListItemLabels {
+    val albumArtDesc = stringResource(R.string.cd_album_art)
+    val favoriteDesc = stringResource(R.string.cd_favorite)
+    val moreOptionsDesc = stringResource(R.string.cd_more_options)
+    val addToPlaylistLabel = stringResource(R.string.add_to_playlist_title)
+    val changeArtworkLabel = stringResource(R.string.change_artwork)
+    return remember(albumArtDesc, favoriteDesc, moreOptionsDesc, addToPlaylistLabel, changeArtworkLabel) {
+        SongListItemLabels(
+            albumArtDesc = albumArtDesc,
+            favoriteDesc = favoriteDesc,
+            moreOptionsDesc = moreOptionsDesc,
+            addToPlaylistLabel = addToPlaylistLabel,
+            changeArtworkLabel = changeArtworkLabel,
+        )
+    }
+}
 
 @Composable
 fun SongList(
@@ -71,40 +90,16 @@ fun SongList(
     listState: LazyListState = rememberLazyListState(),
     onEditArtwork: ((Song) -> Unit)? = null,
 ) {
-    val context = LocalContext.current
-    val imageLoader = remember(context) { SingletonImageLoader.get(context) }
     val defaultCoverPainters = rememberDefaultCoverPainters()
+    val itemLabels = rememberSongListItemLabels()
 
-    // Prefetch upcoming images into Coil's memory/disk cache ahead of scrolling.
-    // Observes firstVisibleItemIndex instead of layoutInfo to avoid evaluating
-    // snapshot state on every subpixel frame of scrolling.
-    @OptIn(FlowPreview::class)
-    LaunchedEffect(listState, imageLoader, songs.itemCount) {
-        var lastPrefetchedUpTo = -1
-        snapshotFlow { listState.firstVisibleItemIndex }
-            .distinctUntilChanged()
-            .debounce(80.milliseconds)
-            .collect { firstIndex ->
-                if (firstIndex < 0) return@collect
-                val visibleCount = listState.layoutInfo.visibleItemsInfo.size.coerceAtLeast(8)
-                // If user scrolled up significantly, adjust prefetch horizon so scrolling back down triggers prefetch
-                if (firstIndex < lastPrefetchedUpTo - visibleCount - 6) {
-                    lastPrefetchedUpTo = firstIndex + visibleCount
-                }
-                val prefetchTarget = (firstIndex + visibleCount + 6).coerceAtMost(songs.itemCount - 1)
-                if (prefetchTarget <= lastPrefetchedUpTo) return@collect
-                val start = (firstIndex + visibleCount).coerceAtMost(prefetchTarget)
-                for (i in start..prefetchTarget) {
-                    val nextSong = songs.peek(i) ?: continue
-                    val prefetchRequest = ImageRequest.Builder(context)
-                        .data(SongArtworkParams(song = nextSong, size = AlbumArtFetcher.MASTER_ARTWORK_SIZE))
-                        .size(160)
-                        .build()
-                    imageLoader.enqueue(prefetchRequest)
-                }
-                lastPrefetchedUpTo = prefetchTarget
-            }
-    }
+    SongArtworkPrefetchEffect(
+        listState = listState,
+        itemCount = songs.itemCount,
+        songAt = { index -> songs.peek(index) },
+    )
+
+    val currentSongId = currentSong?.id
 
     LazyColumn(
         state = listState,
@@ -119,7 +114,7 @@ fun SongList(
         ) { index ->
             val song = songs[index]
             if (song != null) {
-                val isSelected = song.id == currentSong?.id
+                val isSelected = song.id == currentSongId
                 val isCurrentPlaying = isSelected && isPlaying
                 val isFavorite = favoriteSongIds.contains(song.id)
                 SongListItem(
@@ -132,6 +127,7 @@ fun SongList(
                     onAddToPlaylist = onAddToPlaylist,
                     onEditArtwork = onEditArtwork,
                     defaultCoverPainters = defaultCoverPainters,
+                    labels = itemLabels,
                 )
             }
         }
@@ -148,24 +144,27 @@ fun SongListItem(
     onFavoriteToggle: (Song) -> Unit,
     onAddToPlaylist: ((Song) -> Unit)? = null,
     onEditArtwork: ((Song) -> Unit)? = null,
-    defaultCoverPainters: List<androidx.compose.ui.graphics.painter.Painter>? = null,
+    defaultCoverPainters: ImmutableList<Painter>? = null,
     customTrailingAction: (@Composable (Song) -> Unit)? = null,
+    labels: SongListItemLabels = rememberSongListItemLabels(),
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
+    val onRowClick = remember(song, onSongSelected) { { onSongSelected(song) } }
+    val onFavClick = remember(song, onFavoriteToggle) { { onFavoriteToggle(song) } }
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
             .background(if (isSelected) AppAccentBg else Color.Transparent)
-            .clickable(onClick = { onSongSelected(song) })
+            .clickable(onClick = onRowClick)
             .padding(horizontal = 8.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         // Artwork
         SongArtwork(
             song = song,
-            contentDescription = stringResource(R.string.cd_album_art),
+            contentDescription = labels.albumArtDesc,
             size = 160,
             crossfade = false,
             defaultCoverPainters = defaultCoverPainters,
@@ -216,10 +215,10 @@ fun SongListItem(
         }
 
         // Favorite
-        IconButton(onClick = { onFavoriteToggle(song) }, modifier = Modifier.size(40.dp)) {
+        IconButton(onClick = onFavClick, modifier = Modifier.size(40.dp)) {
             Icon(
                 imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                contentDescription = stringResource(R.string.cd_favorite),
+                contentDescription = labels.favoriteDesc,
                 tint = if (isFavorite) AppFavoriteColor else AppIconInactive,
                 modifier = Modifier.size(18.dp)
             )
@@ -233,48 +232,79 @@ fun SongListItem(
                 IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(40.dp)) {
                     Icon(
                         imageVector = Icons.Default.MoreVert,
-                        contentDescription = stringResource(R.string.cd_more_options),
+                        contentDescription = labels.moreOptionsDesc,
                         tint = AppIconInactive,
                         modifier = Modifier.size(18.dp)
                     )
                 }
-                DropdownMenu(
-                    expanded = menuExpanded,
-                    onDismissRequest = { menuExpanded = false },
-                    modifier = Modifier.background(AppSurface2)
-                ) {
-                    if (onAddToPlaylist != null) {
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    stringResource(R.string.add_to_playlist_title),
-                                    color = AppTextPrimary,
-                                    fontSize = 14.sp
-                                )
-                            },
-                            onClick = {
-                                menuExpanded = false
-                                onAddToPlaylist(song)
-                            }
-                        )
-                    }
-                    if (onEditArtwork != null) {
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    stringResource(R.string.change_artwork),
-                                    color = AppTextPrimary,
-                                    fontSize = 14.sp
-                                )
-                            },
-                            onClick = {
-                                menuExpanded = false
-                                onEditArtwork(song)
-                            }
-                        )
+                // Guard with `if (menuExpanded)` so the DropdownMenu sub-tree is not composed
+                // for every visible list item — only the one item whose menu is actually open.
+                if (menuExpanded) {
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false },
+                        modifier = Modifier.background(AppSurface2)
+                    ) {
+                        if (onAddToPlaylist != null) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        labels.addToPlaylistLabel,
+                                        color = AppTextPrimary,
+                                        fontSize = 14.sp
+                                    )
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    onAddToPlaylist(song)
+                                }
+                            )
+                        }
+                        if (onEditArtwork != null) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        labels.changeArtworkLabel,
+                                        color = AppTextPrimary,
+                                        fontSize = 14.sp
+                                    )
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    onEditArtwork(song)
+                                }
+                            )
+                        }
                     }
                 }
             }
         }
+    }
+}
+
+@Preview(showBackground = true, backgroundColor = 0xFF0A0A0F)
+@Composable
+private fun SongListItemPreview() {
+    com.example.prism.ui.theme.PrismTheme {
+        SongListItem(
+            song = Song(
+                id = "preview_1",
+                title = "Midnight City",
+                artist = "M83",
+                album = "Hurry Up, We're Dreaming",
+                albumId = 1L,
+                mediaUri = "",
+                artworkUri = "",
+                duration = 243_000L,
+                dateModified = 0L,
+            ),
+            isSelected = true,
+            isCurrentPlaying = true,
+            isFavorite = true,
+            onSongSelected = {},
+            onFavoriteToggle = {},
+            onAddToPlaylist = {},
+            onEditArtwork = {},
+        )
     }
 }

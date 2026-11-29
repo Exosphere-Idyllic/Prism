@@ -12,7 +12,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -24,19 +26,23 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.prism.domain.model.equalizer.EqBand
+import com.example.prism.domain.model.equalizer.EqualizerConfig
 import com.example.prism.player.effects.BiquadCoefficients
 import com.example.prism.ui.theme.AppAccent
 import com.example.prism.ui.theme.AppAccentSoft
 import com.example.prism.ui.theme.AppSurface
 import com.example.prism.ui.theme.AppSurface2
-import com.example.prism.ui.theme.AppTextPrimary
 import com.example.prism.ui.theme.AppTextSecondary
+import com.example.prism.ui.theme.PrismTheme
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.toImmutableList
 import kotlin.math.log10
 import kotlin.math.pow
-import kotlin.math.roundToInt
 
 private const val MIN_FREQ = 20f
 private const val MAX_FREQ = 20_000f
@@ -86,12 +92,13 @@ private const val CURVE_STEPS = 120
 private val FREQUENCY_SAMPLES = FloatArray(CURVE_STEPS + 1) { i ->
     normalizedXToFreq(i.toFloat() / CURVE_STEPS.toFloat())
 }
+private val GUIDE_FREQS = floatArrayOf(100f, 1_000f, 10_000f)
 
 /**
  * Lienzo gráfico interactivo con tecnología Compose Canvas que visualiza la curva de respuesta
  * en frecuencia acumulada (|H(f)| en dB) y provee nodos interactivos manipulables con gestos táctiles.
  *
- * @param bands Lista de bandas paramétricas del ecualizador.
+ * @param bands Lista inmutable de bandas paramétricas del ecualizador.
  * @param preampDb Ganancia de preamplificación en dB que desplaza verticalmente la curva base.
  * @param selectedBandId ID de la banda actualmente seleccionada para resaltar su nodo e iluminar su aureola.
  * @param enabled Si el ecualizador está activo (si es false, los gestos táctiles se deshabilitan y la curva se dibuja plana).
@@ -101,7 +108,7 @@ private val FREQUENCY_SAMPLES = FloatArray(CURVE_STEPS + 1) { i ->
  */
 @Composable
 fun ParametricEqCanvas(
-    bands: List<EqBand>,
+    bands: ImmutableList<EqBand>,
     preampDb: Float,
     selectedBandId: Int?,
     enabled: Boolean,
@@ -109,6 +116,11 @@ fun ParametricEqCanvas(
     onBandNodeDrag: (bandId: Int, newFreqHz: Float, newGainDb: Float) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val currentBands by rememberUpdatedState(bands)
+    val currentSelectedBandId by rememberUpdatedState(selectedBandId)
+    val currentOnSelectBand by rememberUpdatedState(onSelectBand)
+    val currentOnBandNodeDrag by rememberUpdatedState(onBandNodeDrag)
+
     // Precalculate biquad coefficients for enabled bands
     val biquads = remember(bands) {
         bands.filter { it.enabled }.map { band ->
@@ -139,6 +151,45 @@ fun ParametricEqCanvas(
         }
     }
 
+    // Reusable draw allocations to prevent GC pressure during continuous drag gestures
+    val curvePath = remember { Path() }
+    val fillPath = remember { Path() }
+    val fillBrush = remember(enabled) {
+        Brush.verticalGradient(
+            colors = listOf(
+                (if (enabled) AppAccent else AppTextSecondary).copy(alpha = 0.25f),
+                Color.Transparent,
+            )
+        )
+    }
+    val density = LocalDensity.current
+    val curveStroke = remember(density) {
+        with(density) {
+            Stroke(
+                width = 2.5.dp.toPx(),
+                cap = StrokeCap.Round,
+                join = StrokeJoin.Round,
+            )
+        }
+    }
+    val zeroLineStrokePx = remember(density) { with(density) { 1.5.dp.toPx() } }
+    val gridLineStrokePx = remember(density) { with(density) { 1.dp.toPx() } }
+    val selectedNodeRadiusPx = remember(density) { with(density) { 10.dp.toPx() } }
+    val defaultNodeRadiusPx = remember(density) { with(density) { 7.dp.toPx() } }
+    val haloExpandPx = remember(density) { with(density) { 5.dp.toPx() } }
+    val tapHitRadiusSq = remember(density) {
+        with(density) {
+            val r = 40.dp.toPx()
+            r * r
+        }
+    }
+    val dragHitRadiusSq = remember(density) {
+        with(density) {
+            val r = 44.dp.toPx()
+            r * r
+        }
+    }
+
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -150,34 +201,32 @@ fun ParametricEqCanvas(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(horizontal = 16.dp, vertical = 12.dp)
-                .pointerInput(enabled, bands) {
+                .pointerInput(enabled) {
                     if (!enabled) return@pointerInput
                     detectTapGestures { tapOffset ->
                         val width = size.width.toFloat()
                         val height = size.height.toFloat()
                         if (width <= 0 || height <= 0) return@detectTapGestures
 
-                        // Find closest band node within tap radius (48dp)
                         var closestBand: EqBand? = null
                         var minDistanceSq = Float.MAX_VALUE
-                        val hitRadiusSq = (40.dp.toPx()) * (40.dp.toPx())
 
-                        bands.forEach { band ->
+                        currentBands.forEach { band ->
                             val nodeX = freqToNormalizedX(band.frequencyHz) * width
                             val nodeY = dbToNormalizedY(band.gainDb) * height
                             val dx = tapOffset.x - nodeX
                             val dy = tapOffset.y - nodeY
                             val distSq = dx * dx + dy * dy
-                            if (distSq < hitRadiusSq && distSq < minDistanceSq) {
+                            if (distSq < tapHitRadiusSq && distSq < minDistanceSq) {
                                 minDistanceSq = distSq
                                 closestBand = band
                             }
                         }
 
-                        closestBand?.let { onSelectBand(it.id) }
+                        closestBand?.let { currentOnSelectBand(it.id) }
                     }
                 }
-                .pointerInput(enabled, bands, selectedBandId) {
+                .pointerInput(enabled) {
                     if (!enabled) return@pointerInput
                     var draggedBandId: Int? = null
 
@@ -187,38 +236,37 @@ fun ParametricEqCanvas(
                             val height = size.height.toFloat()
                             if (width <= 0 || height <= 0) return@detectDragGestures
 
-                            // If already selected, check if touching it first
-                            val currentSelected = bands.find { it.id == selectedBandId }
+                            val bandsSnapshot = currentBands
+                            val activeId = currentSelectedBandId
+                            val currentSelected = bandsSnapshot.find { it.id == activeId }
                             if (currentSelected != null) {
                                 val nodeX = freqToNormalizedX(currentSelected.frequencyHz) * width
                                 val nodeY = dbToNormalizedY(currentSelected.gainDb) * height
                                 val dx = startOffset.x - nodeX
                                 val dy = startOffset.y - nodeY
-                                if (dx * dx + dy * dy < (40.dp.toPx()) * (40.dp.toPx())) {
+                                if (dx * dx + dy * dy < tapHitRadiusSq) {
                                     draggedBandId = currentSelected.id
                                     return@detectDragGestures
                                 }
                             }
 
-                            // Otherwise find closest node
                             var closestBand: EqBand? = null
                             var minDistanceSq = Float.MAX_VALUE
-                            val hitRadiusSq = (44.dp.toPx()) * (44.dp.toPx())
 
-                            bands.forEach { band ->
+                            bandsSnapshot.forEach { band ->
                                 val nodeX = freqToNormalizedX(band.frequencyHz) * width
                                 val nodeY = dbToNormalizedY(band.gainDb) * height
                                 val dx = startOffset.x - nodeX
                                 val dy = startOffset.y - nodeY
                                 val distSq = dx * dx + dy * dy
-                                if (distSq < hitRadiusSq && distSq < minDistanceSq) {
+                                if (distSq < dragHitRadiusSq && distSq < minDistanceSq) {
                                     minDistanceSq = distSq
                                     closestBand = band
                                 }
                             }
 
                             draggedBandId = closestBand?.id
-                            draggedBandId?.let { onSelectBand(it) }
+                            draggedBandId?.let { currentOnSelectBand(it) }
                         },
                         onDrag = { change, _ ->
                             val id = draggedBandId ?: return@detectDragGestures
@@ -232,7 +280,7 @@ fun ParametricEqCanvas(
 
                             val newFreq = normalizedXToFreq(normX)
                             val newGain = normalizedYToDb(normY)
-                            onBandNodeDrag(id, newFreq, newGain)
+                            currentOnBandNodeDrag(id, newFreq, newGain)
                         },
                         onDragEnd = { draggedBandId = null },
                         onDragCancel = { draggedBandId = null },
@@ -244,58 +292,52 @@ fun ParametricEqCanvas(
             if (width <= 0f || height <= 0f) return@Canvas
 
             // ── Grid Lines ──────────────────────────────────────────────────
-            // 0 dB center reference line
             val zeroY = dbToNormalizedY(0f) * height
             drawLine(
                 color = Color.White.copy(alpha = 0.15f),
                 start = Offset(0f, zeroY),
                 end = Offset(width, zeroY),
-                strokeWidth = 1.5.dp.toPx(),
+                strokeWidth = zeroLineStrokePx,
             )
 
-            // +10 dB and -10 dB reference lines
             val plus10Y = dbToNormalizedY(10f) * height
             val minus10Y = dbToNormalizedY(-10f) * height
             drawLine(
                 color = Color.White.copy(alpha = 0.05f),
                 start = Offset(0f, plus10Y),
                 end = Offset(width, plus10Y),
-                strokeWidth = 1.dp.toPx(),
+                strokeWidth = gridLineStrokePx,
             )
             drawLine(
                 color = Color.White.copy(alpha = 0.05f),
                 start = Offset(0f, minus10Y),
                 end = Offset(width, minus10Y),
-                strokeWidth = 1.dp.toPx(),
+                strokeWidth = gridLineStrokePx,
             )
 
-            // Frequency vertical guides: 100Hz, 1kHz, 10kHz
-            val guideFreqs = floatArrayOf(100f, 1_000f, 10_000f)
-            guideFreqs.forEach { freq ->
+            GUIDE_FREQS.forEach { freq ->
                 val x = freqToNormalizedX(freq) * width
                 drawLine(
                     color = Color.White.copy(alpha = 0.06f),
                     start = Offset(x, 0f),
                     end = Offset(x, height),
-                    strokeWidth = 1.dp.toPx(),
+                    strokeWidth = gridLineStrokePx,
                 )
             }
 
             // ── Frequency Response Curve ────────────────────────────────────
-            val curvePath = Path()
-            val fillPath = Path()
+            curvePath.reset()
+            fillPath.reset()
 
-            var isFirst = true
             for (i in 0..CURVE_STEPS) {
                 val normX = i.toFloat() / CURVE_STEPS.toFloat()
                 val x = normX * width
                 val y = normalizedGainYPoints[i] * height
 
-                if (isFirst) {
+                if (i == 0) {
                     curvePath.moveTo(x, y)
                     fillPath.moveTo(x, zeroY)
                     fillPath.lineTo(x, y)
-                    isFirst = false
                 } else {
                     curvePath.lineTo(x, y)
                     fillPath.lineTo(x, y)
@@ -304,27 +346,13 @@ fun ParametricEqCanvas(
             fillPath.lineTo(width, zeroY)
             fillPath.close()
 
-            // Fill area under curve
-            val fillBrush = Brush.verticalGradient(
-                colors = listOf(
-                    (if (enabled) AppAccent else AppTextSecondary).copy(alpha = 0.25f),
-                    Color.Transparent,
-                ),
-                startY = 0f,
-                endY = height,
-            )
             drawPath(path = fillPath, brush = fillBrush)
 
-            // Draw response line
             val curveColor = if (enabled) AppAccentSoft else AppTextSecondary.copy(alpha = 0.5f)
             drawPath(
                 path = curvePath,
                 color = curveColor,
-                style = Stroke(
-                    width = 2.5.dp.toPx(),
-                    cap = StrokeCap.Round,
-                    join = StrokeJoin.Round,
-                ),
+                style = curveStroke,
             )
 
             // ── Interactive Band Nodes ──────────────────────────────────────
@@ -334,28 +362,22 @@ fun ParametricEqCanvas(
                 val nodeY = dbToNormalizedY(band.gainDb) * height
 
                 val nodeCenter = Offset(nodeX, nodeY)
-                val nodeRadius = if (isSelected) 10.dp.toPx() else 7.dp.toPx()
+                val nodeRadius = if (isSelected) selectedNodeRadiusPx else defaultNodeRadiusPx
 
-                // Stem down to 0 dB line for selected or active node
                 if (isSelected) {
                     drawLine(
                         color = AppAccent.copy(alpha = 0.4f),
                         start = Offset(nodeX, zeroY),
                         end = nodeCenter,
-                        strokeWidth = 1.5.dp.toPx(),
+                        strokeWidth = zeroLineStrokePx,
                     )
-                }
-
-                // Node outer glow / halo if selected
-                if (isSelected) {
                     drawCircle(
                         color = AppAccent.copy(alpha = 0.35f),
-                        radius = nodeRadius + 5.dp.toPx(),
+                        radius = nodeRadius + haloExpandPx,
                         center = nodeCenter,
                     )
                 }
 
-                // Node circle
                 drawCircle(
                     color = when {
                         !enabled -> AppSurface2
@@ -366,7 +388,6 @@ fun ParametricEqCanvas(
                     center = nodeCenter,
                 )
 
-                // Inner dot
                 drawCircle(
                     color = if (isSelected) Color.White else AppSurface,
                     radius = nodeRadius * 0.45f,
@@ -428,5 +449,31 @@ fun ParametricEqCanvas(
                 modifier = Modifier.align(Alignment.BottomEnd).padding(end = 40.dp),
             )
         }
+    }
+}
+
+@Preview(showBackground = true, backgroundColor = 0xFF0A0A0F, widthDp = 360)
+@Composable
+private fun ParametricEqCanvasPreview() {
+    PrismTheme {
+        val sampleBands = remember {
+            EqualizerConfig.defaultAdvancedBands().mapIndexed { i, band ->
+                when (i) {
+                    1 -> band.copy(gainDb = 4.5f)
+                    4 -> band.copy(gainDb = -3.0f)
+                    6 -> band.copy(gainDb = 5.5f)
+                    else -> band
+                }
+            }.toImmutableList()
+        }
+        ParametricEqCanvas(
+            bands = sampleBands,
+            preampDb = 0f,
+            selectedBandId = 1,
+            enabled = true,
+            onSelectBand = {},
+            onBandNodeDrag = { _, _, _ -> },
+            modifier = Modifier.padding(12.dp),
+        )
     }
 }

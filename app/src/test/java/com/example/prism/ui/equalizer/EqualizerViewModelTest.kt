@@ -209,5 +209,22 @@ class EqualizerViewModelTest {
                 it[4].frequencyHz == 2500f && it[4].gainDb == 6.0f
             })
         }
+        // Single-dimension band change must NOT trigger a redundant setPreamp call
+        coVerify(exactly = 0) { mockController.setPreamp(any()) }
+    }
+
+    @Test
+    fun setPreampAndBandWithinDebounceWindow_coalescesIntoAtomicCall() = runTest(testDispatcher) {
+        advanceUntilIdle()
+
+        viewModel.setPreamp(4.0f)
+        viewModel.setBandGain(0, 5.0f)
+
+        advanceTimeBy(110)
+        coVerify(exactly = 1) {
+            mockController.setPreampAndBands(4.0f, match { it[0].gainDb == 5.0f })
+        }
+        coVerify(exactly = 0) { mockController.setPreamp(any()) }
+        coVerify(exactly = 0) { mockController.setBands(any()) }
     }
 }

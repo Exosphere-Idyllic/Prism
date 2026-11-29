@@ -28,7 +28,9 @@ import com.example.prism.ui.library.LibraryViewModel
 import com.example.prism.ui.player.LyricsViewModel
 import com.example.prism.ui.player.PlaybackViewModel
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import org.koin.core.module.dsl.viewModel
 import org.koin.dsl.module
 
@@ -38,10 +40,19 @@ val appModule = module {
     single { AppDatabase.build(get()) }
     single { com.example.prism.data.artwork.ArtworkStorage(dispatchers = get()) }
     single<LibraryRepository> {
+        val appScope: CoroutineScope = get()
+        val appDispatchers: DispatcherProvider = get()
+        val appContext: android.content.Context = get()
+        val artworkStorage: com.example.prism.data.artwork.ArtworkStorage = get()
         LibraryRepositoryImpl(
             database = get(),
-            dispatchers = get(),
+            dispatchers = appDispatchers,
             onArtworkChanged = { AlbumArtFetcher.clearNegativeCache() },
+            onOldArtworkReplaced = { oldUri ->
+                appScope.launch(appDispatchers.io + NonCancellable) {
+                    artworkStorage.deleteIfInternalFile(appContext, oldUri)
+                }
+            },
         )
     }
     single<PlaylistRepository> { PlaylistRepositoryImpl(database = get(), dispatchers = get()) }
@@ -114,7 +125,7 @@ val appModule = module {
         )
     }
     viewModel { PlaybackViewModel(playbackManager = get()) }
-    viewModel { LyricsViewModel(lyricsRepository = get()) }
+    viewModel { LyricsViewModel(lyricsRepository = get(), dispatchers = get()) }
     viewModel {
         EqualizerViewModel(
             repository = get<EqualizerRepository>(),

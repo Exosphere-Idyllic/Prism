@@ -21,6 +21,7 @@ class LibraryRepositoryImpl(
     database: AppDatabase,
     private val dispatchers: DispatcherProvider,
     private val onArtworkChanged: () -> Unit = {},
+    private val onOldArtworkReplaced: (oldUri: String) -> Unit = {},
 ) : LibraryRepository {
 
     private val songDao = database.songDao()
@@ -42,7 +43,11 @@ class LibraryRepositoryImpl(
 
     override suspend fun getSongsByIds(ids: List<String>): List<Song> = withContext(dispatchers.io) {
         if (ids.isEmpty()) return@withContext emptyList()
-        val songs = songDao.getSongsByIds(ids)
+        val songs = if (ids.size <= 500) {
+            songDao.getSongsByIds(ids)
+        } else {
+            ids.chunked(500).flatMap { chunk -> songDao.getSongsByIds(chunk) }
+        }
         val songMap = songs.associateBy { it.id }
         ids.mapNotNull { songMap[it] }
     }
@@ -81,12 +86,20 @@ class LibraryRepositoryImpl(
     override fun getSongsByArtist(name: String): Flow<List<Song>> = songDao.getSongsByArtist(name)
 
     override suspend fun updateSongArtwork(songId: String, artworkUri: String) = withContext(dispatchers.io) {
+        val oldUri = songDao.getSongByIdSync(songId)?.customArtworkUri
         songDao.updateCustomArtworkUri(songId, artworkUri)
         onArtworkChanged()
+        if (!oldUri.isNullOrEmpty() && oldUri != artworkUri) {
+            onOldArtworkReplaced(oldUri)
+        }
     }
 
     override suspend fun updateAlbumCover(albumId: Long, coverUri: String) = withContext(dispatchers.io) {
+        val oldUri = albumDao.getCustomCoverUri(albumId)
         albumDao.updateCustomCoverUri(albumId, coverUri)
         onArtworkChanged()
+        if (!oldUri.isNullOrEmpty() && oldUri != coverUri) {
+            onOldArtworkReplaced(oldUri)
+        }
     }
 }

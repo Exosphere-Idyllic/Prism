@@ -38,7 +38,7 @@ data class Playlist(
     ],
     indices = [
         Index(value = ["songId"]),
-        Index(value = ["playlistId", "position"])
+        Index(value = ["playlistId", "position", "songId"])
     ]
 )
 data class PlaylistSong(

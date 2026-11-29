@@ -46,14 +46,15 @@ class PrismApplication : Application(), SingletonImageLoader.Factory {
         }
         StartupMetrics.mark("startKoin done")              // ← Phase 2
 
-        // Defer MediaStore observation to first onStart (ProcessLifecycleOwner).
-        // This removes the artificial delay(300) and ensures the scanner only starts
-        // after the first Activity is visible — never competing with the initial Paging
-        // query and Compose layout during the cold start critical path.
+        // Defer MediaStore observation and Coil initialization to first onStart (one-shot).
+        // Removing the observer after first start prevents redundant startObserving() calls
+        // on every background/foreground transition, and avoids competing with frame 1.
         val appScope: CoroutineScope = get()
         val dispatchers: DispatcherProvider = get()
-        ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
+        val processLifecycle = ProcessLifecycleOwner.get().lifecycle
+        processLifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
+                processLifecycle.removeObserver(this)
                 appScope.launch(dispatchers.io) {
                     SingletonImageLoader.get(this@PrismApplication)
                     val scannerRepository: ScannerRepository = get()
@@ -84,6 +85,10 @@ class PrismApplication : Application(), SingletonImageLoader.Factory {
                     .maxSizeBytes(128L * 1024 * 1024) // 128 MB disk cache
                     .build()
             }
+            // Limit concurrent fetcher coroutines so fast-fling scrolling doesn't saturate
+            // Dispatchers.IO and starve the main thread. Coil's default is unbounded.
+            .fetcherCoroutineContext(kotlinx.coroutines.Dispatchers.IO.limitedParallelism(3))
+            .decoderCoroutineContext(kotlinx.coroutines.Dispatchers.Default.limitedParallelism(2))
             .components {
                 add(coil3.network.okhttp.OkHttpNetworkFetcherFactory())
                 add(SongArtworkKeyer())

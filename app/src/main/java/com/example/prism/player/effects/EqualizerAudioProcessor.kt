@@ -12,17 +12,17 @@ import com.example.prism.domain.model.equalizer.EqualizerConfig
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.abs
 import kotlin.math.pow
 
 /**
  * Media3 [AudioProcessor] implementing in-house biquad equalization with:
- * - Direct Form II Transposed filter cascade
- * - Preamp gain adjustment
- * - Zero memory allocations in [queueInput] during real-time playback
- * - Soft-knee saturation limiter to prevent digital clipping
- * - Lock-free, thread-safe configuration updates via [AtomicReference]
- * - Instantaneous bypass when disabled without audio sink reconfiguration
- * - Active-filter compaction: only bands with non-identity coefficients are iterated
+ * - Direct Form II Transposed filter cascade flattened to primitive [FloatArray]s
+ * - Planar stereo block-by-band processing (coefficients & delay registers live in FP registers)
+ * - Bulk `ShortBuffer` / `FloatBuffer` scratch transfers instead of per-sample `ByteBuffer` calls
+ * - Preamp gain adjustment & polynomial soft-knee saturation limiter
+ * - Lock-free configuration updates via [AtomicReference]
+ * - Zero-allocation hot path in [queueInput] after initial scratch buffer sizing
  */
 @OptIn(UnstableApi::class)
 @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
@@ -31,17 +31,37 @@ class EqualizerAudioProcessor : BaseAudioProcessor() {
     companion object {
         private const val MAX_BANDS = 16
         private const val MAX_CHANNELS = 8
+        private const val INITIAL_SCRATCH_SAMPLES = 4096
+        private const val INITIAL_SCRATCH_FRAMES = 2048
+        private const val INV_32768 = 1.0f / 32768.0f
     }
 
     private val configRef = AtomicReference(EqualizerConfig())
     @Volatile
     private var pendingRecalcSampleRate: Int = 0
 
-    // Pool de filtros pre-allocated: filters[0..MAX_BANDS-1].
-    // activeFilters[0..activeBandCount-1] contiene solo los filtros con coeficientes no-BYPASS,
-    // compactados sin huecos. queueInput itera sobre activeFilters, no sobre filters.
-    private val filters = Array(MAX_BANDS) { BiquadFilter(maxChannels = MAX_CHANNELS) }
-    private val activeFilters = arrayOfNulls<BiquadFilter>(MAX_BANDS)
+    // Flattened active filter coefficients (audio-thread owned, updated in recalculateCoefficients)
+    private val coeffB0 = FloatArray(MAX_BANDS)
+    private val coeffB1 = FloatArray(MAX_BANDS)
+    private val coeffB2 = FloatArray(MAX_BANDS)
+    private val coeffA1 = FloatArray(MAX_BANDS)
+    private val coeffA2 = FloatArray(MAX_BANDS)
+
+    // Dedicated L/R delay state registers for the common stereo path (zero channel indexing)
+    private val d1L = FloatArray(MAX_BANDS)
+    private val d2L = FloatArray(MAX_BANDS)
+    private val d1R = FloatArray(MAX_BANDS)
+    private val d2R = FloatArray(MAX_BANDS)
+
+    // Flat multi-channel delay registers for mono / surround audio: [band * MAX_CHANNELS + ch]
+    private val d1Multi = FloatArray(MAX_BANDS * MAX_CHANNELS)
+    private val d2Multi = FloatArray(MAX_BANDS * MAX_CHANNELS)
+
+    // Reusable primitive scratch arrays to eliminate per-sample ByteBuffer virtual calls
+    private var shortScratch = ShortArray(INITIAL_SCRATCH_SAMPLES)
+    private var floatScratch = FloatArray(INITIAL_SCRATCH_SAMPLES)
+    private var workL = FloatArray(INITIAL_SCRATCH_FRAMES)
+    private var workR = FloatArray(INITIAL_SCRATCH_FRAMES)
 
     @Volatile private var isEqEnabled: Boolean = false
     @Volatile private var preampLinear: Float = 1.0f
@@ -54,7 +74,7 @@ class EqualizerAudioProcessor : BaseAudioProcessor() {
 
     /**
      * Updates the current equalizer configuration thread-safely.
-     * Filter coefficients are recalculated on demand, not per sample.
+     * Filter coefficients are recalculated on the audio thread on demand, not per sample.
      */
     fun setConfig(config: EqualizerConfig) {
         configRef.set(config)
@@ -103,22 +123,26 @@ class EqualizerAudioProcessor : BaseAudioProcessor() {
                 gainDb = band.gainDb,
                 q = band.q,
             )
-            // calculate() returns BYPASS singleton when:
-            //  - BELL/SHELF with |gain| < 0.005 dB (perceptually identity)
-            //  - a0 < 1e-9 (numerically unstable denominator)
-            //  - sampleRate <= 0 (already guarded above)
-            // Skipping BYPASS bands here is what gives "Flat" preset its ~100% CPU reduction.
+            // Skipping BYPASS bands yields bit-perfect bypass when preset is Flat
             if (coeffs === BiquadCoefficients.BYPASS) continue
 
-            val f = filters[active]
-            f.coefficients = coeffs
-            activeFilters[active] = f
+            coeffB0[active] = coeffs.b0
+            coeffB1[active] = coeffs.b1
+            coeffB2[active] = coeffs.b2
+            coeffA1[active] = coeffs.a1
+            coeffA2[active] = coeffs.a2
             active++
         }
 
-        // Also reset any filter slots that are no longer active, to avoid stale state
-        // if they get reactivated later without an explicit flush.
-        for (i in active until MAX_BANDS) filters[i].reset()
+        // Clear inactive filter slots so reactivated bands start without stale ringing
+        if (active < MAX_BANDS) {
+            d1L.fill(0f, active, MAX_BANDS)
+            d2L.fill(0f, active, MAX_BANDS)
+            d1R.fill(0f, active, MAX_BANDS)
+            d2R.fill(0f, active, MAX_BANDS)
+            d1Multi.fill(0f, active * MAX_CHANNELS, MAX_BANDS * MAX_CHANNELS)
+            d2Multi.fill(0f, active * MAX_CHANNELS, MAX_BANDS * MAX_CHANNELS)
+        }
 
         activeBandCount = active
     }
@@ -135,10 +159,10 @@ class EqualizerAudioProcessor : BaseAudioProcessor() {
                 recalculateCoefficients(pendingRate)
             }
 
-            // Bypass path 1: EQ disabled by the user.
-            // Bypass path 2: EQ enabled but all bands are effectively neutral (all gain ≈ 0 dB).
-            //   With preset "Flat", activeBandCount == 0 → bit-perfect copy, zero DSP work.
-            if (!isEqEnabled || activeBandCount == 0) {
+            val bandCount = activeBandCount
+            val preamp = preampLinear
+            // Instantaneous bit-perfect bypass when disabled or all bands & preamp are neutral
+            if (!isEqEnabled || (bandCount == 0 && abs(preamp - 1.0f) < 1e-4f)) {
                 val output = replaceOutputBuffer(remaining)
                 output.put(inputBuffer)
                 output.flip()
@@ -151,98 +175,290 @@ class EqualizerAudioProcessor : BaseAudioProcessor() {
             output.order(ByteOrder.nativeOrder())
             inputBuffer.order(ByteOrder.nativeOrder())
 
-            val bandCount = activeBandCount
-            val preamp = preampLinear
             val useLimiter = limiterEnabled
-
-            // Snapshot coefficients once per buffer (one @Volatile read per active band, not per sample).
-            // At ~16 Hz buffer rate × bandCount = ~160 volatile reads/sec — negligible.
-            // Previously: 1 volatile read + 5 float comparisons per sample × 96 000 samples/sec × 10 bands
-            //             = 960 000 volatile reads/sec + 4.8 M float comparisons/sec.
-            val snapshotCoeffs = arrayOfNulls<BiquadCoefficients>(bandCount)
-            for (b in 0 until bandCount) {
-                snapshotCoeffs[b] = activeFilters[b]!!.coefficients
-            }
 
             if (encoding == C.ENCODING_PCM_16BIT) {
                 val sampleCount = remaining / 2
-                var channel = 0
-
-                for (i in 0 until sampleCount) {
-                    val rawShort = inputBuffer.short
-                    var sample = rawShort * (1.0f / 32768.0f)
-
-                    // Apply preamp
-                    sample *= preamp
-
-                    // Apply cascaded biquad filters (only active, non-BYPASS bands)
-                    for (b in 0 until bandCount) {
-                        sample = activeFilters[b]!!.processSample(sample, channel, snapshotCoeffs[b]!!)
-                    }
-
-                    // Apply soft-knee limiter if enabled
-                    if (useLimiter) {
-                        sample = softClip(sample)
-                    }
-
-                    // Convert back to 16-bit PCM integer
-                    val outInt = (sample * 32767.0f).toInt()
-                    val clampedShort = outInt.coerceIn(-32768, 32767).toShort()
-                    output.putShort(clampedShort)
-
-                    channel++
-                    if (channel >= channelCount) channel = 0
+                if (channelCount == 2) {
+                    processStereo16Bit(inputBuffer, output, sampleCount, bandCount, preamp, useLimiter)
+                } else {
+                    processMultiChannel16Bit(inputBuffer, output, sampleCount, channelCount, bandCount, preamp, useLimiter)
                 }
             } else if (encoding == C.ENCODING_PCM_FLOAT) {
                 val sampleCount = remaining / 4
-                var channel = 0
-
-                for (i in 0 until sampleCount) {
-                    var sample = inputBuffer.float
-
-                    // Apply preamp
-                    sample *= preamp
-
-                    // Apply cascaded biquad filters (only active, non-BYPASS bands)
-                    for (b in 0 until bandCount) {
-                        sample = activeFilters[b]!!.processSample(sample, channel, snapshotCoeffs[b]!!)
-                    }
-
-                    // Apply soft-knee limiter if enabled
-                    if (useLimiter) {
-                        sample = softClip(sample)
-                    }
-
-                    output.putFloat(sample)
-
-                    channel++
-                    if (channel >= channelCount) channel = 0
+                if (channelCount == 2) {
+                    processStereoFloat(inputBuffer, output, sampleCount, bandCount, preamp, useLimiter)
+                } else {
+                    processMultiChannelFloat(inputBuffer, output, sampleCount, channelCount, bandCount, preamp, useLimiter)
                 }
             }
-
-            output.flip()
         } finally {
             EqualizerProbe.onQueueInputEnd(probeStart)
         }
     }
 
-    override fun onFlush() {
-        // Reset only active filters (the ones actually processing audio).
-        // activeFilters[0..activeBandCount-1] are the same instances as in filters[],
-        // just compacted. Resetting via activeFilters is sufficient and cheaper.
-        for (i in 0 until activeBandCount) {
-            activeFilters[i]?.reset()
+    private fun ensureShortScratch(sampleCount: Int): ShortArray {
+        if (shortScratch.size < sampleCount) shortScratch = ShortArray(sampleCount)
+        return shortScratch
+    }
+
+    private fun ensureFloatScratch(sampleCount: Int): FloatArray {
+        if (floatScratch.size < sampleCount) floatScratch = FloatArray(sampleCount)
+        return floatScratch
+    }
+
+    private fun ensureStereoWork(frameCount: Int) {
+        if (workL.size < frameCount) workL = FloatArray(frameCount)
+        if (workR.size < frameCount) workR = FloatArray(frameCount)
+    }
+
+    private fun processStereo16Bit(
+        inputBuffer: ByteBuffer,
+        output: ByteBuffer,
+        sampleCount: Int,
+        bandCount: Int,
+        preamp: Float,
+        useLimiter: Boolean,
+    ) {
+        val frameCount = sampleCount / 2
+        if (frameCount == 0) return
+
+        val shorts = ensureShortScratch(sampleCount)
+        ensureStereoWork(frameCount)
+        val inPos = inputBuffer.position()
+        inputBuffer.asShortBuffer().get(shorts, 0, sampleCount)
+        inputBuffer.position(inPos + sampleCount * 2)
+
+        val lBuf = workL
+        val rBuf = workR
+        val scale = INV_32768 * preamp
+        var sIdx = 0
+        for (i in 0 until frameCount) {
+            lBuf[i] = shorts[sIdx++] * scale
+            rBuf[i] = shorts[sIdx++] * scale
         }
+
+        filterStereoBlock(lBuf, rBuf, frameCount, bandCount)
+
+        sIdx = 0
+        if (useLimiter) {
+            for (i in 0 until frameCount) {
+                shorts[sIdx++] = (softClip(lBuf[i]) * 32767.0f).toInt().coerceIn(-32768, 32767).toShort()
+                shorts[sIdx++] = (softClip(rBuf[i]) * 32767.0f).toInt().coerceIn(-32768, 32767).toShort()
+            }
+        } else {
+            for (i in 0 until frameCount) {
+                shorts[sIdx++] = (lBuf[i] * 32767.0f).toInt().coerceIn(-32768, 32767).toShort()
+                shorts[sIdx++] = (rBuf[i] * 32767.0f).toInt().coerceIn(-32768, 32767).toShort()
+            }
+        }
+
+        output.asShortBuffer().put(shorts, 0, sampleCount)
+        output.position(0)
+        output.limit(sampleCount * 2)
+    }
+
+    private fun processStereoFloat(
+        inputBuffer: ByteBuffer,
+        output: ByteBuffer,
+        sampleCount: Int,
+        bandCount: Int,
+        preamp: Float,
+        useLimiter: Boolean,
+    ) {
+        val frameCount = sampleCount / 2
+        if (frameCount == 0) return
+
+        val floats = ensureFloatScratch(sampleCount)
+        ensureStereoWork(frameCount)
+        val inPos = inputBuffer.position()
+        inputBuffer.asFloatBuffer().get(floats, 0, sampleCount)
+        inputBuffer.position(inPos + sampleCount * 4)
+
+        val lBuf = workL
+        val rBuf = workR
+        var fIdx = 0
+        for (i in 0 until frameCount) {
+            lBuf[i] = floats[fIdx++] * preamp
+            rBuf[i] = floats[fIdx++] * preamp
+        }
+
+        filterStereoBlock(lBuf, rBuf, frameCount, bandCount)
+
+        fIdx = 0
+        if (useLimiter) {
+            for (i in 0 until frameCount) {
+                floats[fIdx++] = softClip(lBuf[i])
+                floats[fIdx++] = softClip(rBuf[i])
+            }
+        } else {
+            for (i in 0 until frameCount) {
+                floats[fIdx++] = lBuf[i]
+                floats[fIdx++] = rBuf[i]
+            }
+        }
+
+        output.asFloatBuffer().put(floats, 0, sampleCount)
+        output.position(0)
+        output.limit(sampleCount * 4)
+    }
+
+    /**
+     * Block-by-band stereo Direct Form II Transposed filter loop.
+     * Processing one band across the whole frame block keeps all 5 filter coefficients
+     * and both channel delay registers in CPU FP registers for the entire inner loop.
+     */
+    private fun filterStereoBlock(
+        lBuf: FloatArray,
+        rBuf: FloatArray,
+        frameCount: Int,
+        bandCount: Int,
+    ) {
+        for (b in 0 until bandCount) {
+            val b0 = coeffB0[b]
+            val b1 = coeffB1[b]
+            val b2 = coeffB2[b]
+            val a1 = coeffA1[b]
+            val a2 = coeffA2[b]
+
+            var s1L = d1L[b]
+            var s2L = d2L[b]
+            for (i in 0 until frameCount) {
+                val x = lBuf[i]
+                val y = b0 * x + s1L
+                s1L = b1 * x - a1 * y + s2L
+                s2L = b2 * x - a2 * y
+                lBuf[i] = y
+            }
+            d1L[b] = s1L
+            d2L[b] = s2L
+
+            var s1R = d1R[b]
+            var s2R = d2R[b]
+            for (i in 0 until frameCount) {
+                val x = rBuf[i]
+                val y = b0 * x + s1R
+                s1R = b1 * x - a1 * y + s2R
+                s2R = b2 * x - a2 * y
+                rBuf[i] = y
+            }
+            d1R[b] = s1R
+            d2R[b] = s2R
+        }
+    }
+
+    private fun processMultiChannel16Bit(
+        inputBuffer: ByteBuffer,
+        output: ByteBuffer,
+        sampleCount: Int,
+        channelCount: Int,
+        bandCount: Int,
+        preamp: Float,
+        useLimiter: Boolean,
+    ) {
+        val shorts = ensureShortScratch(sampleCount)
+        val floats = ensureFloatScratch(sampleCount)
+        val inPos = inputBuffer.position()
+        inputBuffer.asShortBuffer().get(shorts, 0, sampleCount)
+        inputBuffer.position(inPos + sampleCount * 2)
+
+        val scale = INV_32768 * preamp
+        for (i in 0 until sampleCount) {
+            floats[i] = shorts[i] * scale
+        }
+
+        filterMultiChannelBlock(floats, sampleCount, channelCount, bandCount)
+
+        if (useLimiter) {
+            for (i in 0 until sampleCount) {
+                shorts[i] = (softClip(floats[i]) * 32767.0f).toInt().coerceIn(-32768, 32767).toShort()
+            }
+        } else {
+            for (i in 0 until sampleCount) {
+                shorts[i] = (floats[i] * 32767.0f).toInt().coerceIn(-32768, 32767).toShort()
+            }
+        }
+
+        output.asShortBuffer().put(shorts, 0, sampleCount)
+        output.position(0)
+        output.limit(sampleCount * 2)
+    }
+
+    private fun processMultiChannelFloat(
+        inputBuffer: ByteBuffer,
+        output: ByteBuffer,
+        sampleCount: Int,
+        channelCount: Int,
+        bandCount: Int,
+        preamp: Float,
+        useLimiter: Boolean,
+    ) {
+        val floats = ensureFloatScratch(sampleCount)
+        val inPos = inputBuffer.position()
+        inputBuffer.asFloatBuffer().get(floats, 0, sampleCount)
+        inputBuffer.position(inPos + sampleCount * 4)
+
+        for (i in 0 until sampleCount) {
+            floats[i] = floats[i] * preamp
+        }
+
+        filterMultiChannelBlock(floats, sampleCount, channelCount, bandCount)
+
+        if (useLimiter) {
+            for (i in 0 until sampleCount) {
+                floats[i] = softClip(floats[i])
+            }
+        }
+
+        output.asFloatBuffer().put(floats, 0, sampleCount)
+        output.position(0)
+        output.limit(sampleCount * 4)
+    }
+
+    private fun filterMultiChannelBlock(
+        samples: FloatArray,
+        sampleCount: Int,
+        channelCount: Int,
+        bandCount: Int,
+    ) {
+        for (b in 0 until bandCount) {
+            val b0 = coeffB0[b]
+            val b1 = coeffB1[b]
+            val b2 = coeffB2[b]
+            val a1 = coeffA1[b]
+            val a2 = coeffA2[b]
+            val stateBase = b * MAX_CHANNELS
+            for (ch in 0 until channelCount) {
+                val stateIdx = stateBase + ch
+                var s1 = d1Multi[stateIdx]
+                var s2 = d2Multi[stateIdx]
+                var i = ch
+                while (i < sampleCount) {
+                    val x = samples[i]
+                    val y = b0 * x + s1
+                    s1 = b1 * x - a1 * y + s2
+                    s2 = b2 * x - a2 * y
+                    samples[i] = y
+                    i += channelCount
+                }
+                d1Multi[stateIdx] = s1
+                d2Multi[stateIdx] = s2
+            }
+        }
+    }
+
+    override fun onFlush() {
+        d1L.fill(0f, 0, MAX_BANDS)
+        d2L.fill(0f, 0, MAX_BANDS)
+        d1R.fill(0f, 0, MAX_BANDS)
+        d2R.fill(0f, 0, MAX_BANDS)
+        d1Multi.fill(0f, 0, MAX_BANDS * MAX_CHANNELS)
+        d2Multi.fill(0f, 0, MAX_BANDS * MAX_CHANNELS)
     }
 
     override fun onReset() {
         pendingRecalcSampleRate = 0
-        for (i in filters.indices) {
-            filters[i].reset()
-        }
-        for (i in activeFilters.indices) {
-            activeFilters[i] = null
-        }
+        onFlush()
         activeBandCount = 0
     }
 

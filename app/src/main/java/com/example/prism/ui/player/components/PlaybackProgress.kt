@@ -18,6 +18,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalInspectionMode
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.prism.core.util.formatTime
@@ -26,6 +28,7 @@ import com.example.prism.ui.theme.AppAccent
 import com.example.prism.ui.theme.AppAccentSoft
 import com.example.prism.ui.theme.AppTextSecondary
 import com.example.prism.ui.theme.AppTrackBg
+import com.example.prism.ui.theme.PrismTheme
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChangedBy
@@ -36,16 +39,28 @@ fun PlaybackProgress(
     onSeek: (Long) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    if (LocalInspectionMode.current) {
+        val snapshot = progressStateFlow.value
+        val total = snapshot.duration.coerceAtLeast(1L)
+        val fraction = (snapshot.currentPosition.toFloat() / total).coerceIn(0f, 1f)
+        PlaybackProgressBar(
+            progressFraction = fraction,
+            displayPositionMs = snapshot.currentPosition,
+            durationMs = snapshot.duration,
+            onValueChange = {},
+            onValueChangeFinished = {},
+            modifier = modifier,
+        )
+        return
+    }
+
     // ── Drag state ─────────────────────────────────────────────────────────
     var isDragging by remember { mutableStateOf(false) }
     var dragFraction by remember { mutableFloatStateOf(0f) }
     var optimisticSeekMs by remember { mutableStateOf<Long?>(null) }
 
     // ── Progress state, split to minimize recompositions ───────────────────
-    // duration changes infrequently (only on track change) — read in composition is fine.
     var durationMs by remember { mutableLongStateOf(progressStateFlow.value.duration) }
-    // currentPosition changes every 250ms — collected separately so we can
-    // gate recompositions with derivedStateOf.
     var rawPositionMs by remember { mutableLongStateOf(progressStateFlow.value.currentPosition) }
 
     // Collect duration changes only when duration actually changes.
@@ -57,8 +72,7 @@ fun PlaybackProgress(
             }
     }
 
-    // Collect position updates — but skip them while dragging so the thumb
-    // doesn't fight the user's touch input.
+    // Collect position updates — skip them while dragging so thumb doesn't fight input.
     LaunchedEffect(progressStateFlow) {
         progressStateFlow
             .distinctUntilChangedBy { it.currentPosition }
@@ -67,7 +81,7 @@ fun PlaybackProgress(
             }
     }
 
-    // Resolve optimistic seek: once the real position converges on the target, clear it.
+    // Resolve optimistic seek once real position converges on the target.
     LaunchedEffect(rawPositionMs) {
         optimisticSeekMs?.let { target ->
             if (kotlin.math.abs(rawPositionMs - target) < 1000L) {
@@ -76,8 +90,6 @@ fun PlaybackProgress(
         }
     }
 
-    // derivedStateOf ensures the Slider only recomposes when the *fraction* changes,
-    // not on every raw Long tick (avoids redundant float comparisons triggering layout).
     val totalDuration by remember { derivedStateOf { durationMs.coerceAtLeast(1L) } }
 
     val progressFraction by remember {
@@ -100,6 +112,40 @@ fun PlaybackProgress(
         }
     }
 
+    val onValueChange = remember {
+        { fraction: Float ->
+            isDragging = true
+            dragFraction = fraction
+        }
+    }
+    val onValueChangeFinished = remember(onSeek) {
+        {
+            val targetMs = (dragFraction * totalDuration).toLong()
+            isDragging = false
+            optimisticSeekMs = targetMs
+            onSeek(targetMs)
+        }
+    }
+
+    PlaybackProgressBar(
+        progressFraction = progressFraction,
+        displayPositionMs = displayPosition,
+        durationMs = durationMs,
+        onValueChange = onValueChange,
+        onValueChangeFinished = onValueChangeFinished,
+        modifier = modifier,
+    )
+}
+
+@Composable
+fun PlaybackProgressBar(
+    progressFraction: Float,
+    displayPositionMs: Long,
+    durationMs: Long,
+    onValueChange: (Float) -> Unit,
+    onValueChangeFinished: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val sliderColors = SliderDefaults.colors(
         thumbColor = AppAccentSoft,
         activeTrackColor = AppAccent,
@@ -109,16 +155,8 @@ fun PlaybackProgress(
     Column(modifier = modifier.fillMaxWidth()) {
         Slider(
             value = progressFraction,
-            onValueChange = { fraction ->
-                isDragging = true
-                dragFraction = fraction
-            },
-            onValueChangeFinished = {
-                val targetMs = (dragFraction * totalDuration).toLong()
-                isDragging = false
-                optimisticSeekMs = targetMs
-                onSeek(targetMs)
-            },
+            onValueChange = onValueChange,
+            onValueChangeFinished = onValueChangeFinished,
             colors = sliderColors,
             modifier = Modifier.fillMaxWidth(),
         )
@@ -129,7 +167,7 @@ fun PlaybackProgress(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(
-                text = formatTime(displayPosition),
+                text = formatTime(displayPositionMs),
                 color = AppTextSecondary,
                 fontSize = 12.sp,
             )
@@ -139,5 +177,19 @@ fun PlaybackProgress(
                 fontSize = 12.sp,
             )
         }
+    }
+}
+
+@Preview(showBackground = true, backgroundColor = 0xFF0A0A0F, widthDp = 340)
+@Composable
+private fun PlaybackProgressBarPreview() {
+    PrismTheme {
+        PlaybackProgressBar(
+            progressFraction = 0.42f,
+            displayPositionMs = 102_000L,
+            durationMs = 243_000L,
+            onValueChange = {},
+            onValueChangeFinished = {},
+        )
     }
 }

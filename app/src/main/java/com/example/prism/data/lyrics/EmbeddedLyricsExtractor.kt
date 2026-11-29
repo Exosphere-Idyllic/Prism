@@ -17,7 +17,8 @@ import java.nio.charset.StandardCharsets
  */
 object EmbeddedLyricsExtractor {
 
-    private const val MAX_TAG_HEADER_SEARCH_BYTES = 512 * 1024 // 512 KB
+    private const val MAX_TAG_HEADER_SEARCH_BYTES = 1024 * 1024 // 1 MB stream walk budget (zero large allocation)
+    private const val MAX_LYRIC_FRAME_BYTES = 256 * 1024 // Cap single USLT/SYLT frame at 256 KB
 
     fun extract(context: Context, mediaUriString: String): LyricsContent? {
         return try {
@@ -33,71 +34,96 @@ object EmbeddedLyricsExtractor {
 
     fun extractFromStream(stream: InputStream): LyricsContent? {
         val header = ByteArray(10)
-        var read = 0
-        while (read < 10) {
-            val r = stream.read(header, read, 10 - read)
-            if (r == -1) return null
-            read += r
-        }
+        if (!readFully(stream, header, 10)) return null
 
         // Check for ID3v2 tag: "ID3"
-        if (header[0] == 'I'.code.toByte() && header[1] == 'D'.code.toByte() && header[2] == '3'.code.toByte()) {
-            val majorVersion = header[3].toInt() and 0xFF
-            val tagSize = decodeSyncSafeInt(header, 6)
-            if (tagSize <= 0) return null
+        if (header[0] != 'I'.code.toByte() || header[1] != 'D'.code.toByte() || header[2] != '3'.code.toByte()) {
+            return null
+        }
 
-            val actualReadSize = minOf(tagSize, MAX_TAG_HEADER_SEARCH_BYTES)
-            val tagData = ByteArray(actualReadSize)
-            var totalRead = 0
-            while (totalRead < actualReadSize) {
-                val r = stream.read(tagData, totalRead, actualReadSize - totalRead)
-                if (r == -1) break
-                totalRead += r
+        val majorVersion = header[3].toInt() and 0xFF
+        val tagSize = decodeSyncSafeInt(header, 6)
+        if (tagSize <= 0) return null
+
+        val searchLimit = minOf(tagSize, MAX_TAG_HEADER_SEARCH_BYTES)
+        val frameHeader = ByteArray(10)
+        var consumed = 0
+
+        // Walk frame headers sequentially (10 bytes each) and skip non-lyric frames (such as large
+        // embedded APIC album art) directly in the stream without allocating a 512 KB buffer on heap.
+        while (consumed + 10 <= searchLimit) {
+            if (!readFully(stream, frameHeader, 10)) break
+            consumed += 10
+
+            // Padding (0x00) marks end of frames inside the ID3 tag
+            if (frameHeader[0] == 0.toByte()) break
+
+            val frameSize = if (majorVersion >= 4) {
+                decodeSyncSafeInt(frameHeader, 4)
+            } else {
+                decode32BitInt(frameHeader, 4)
             }
+            if (frameSize <= 0 || consumed + frameSize > searchLimit) break
 
-            return parseId3v2Tag(tagData, totalRead, majorVersion)
+            val isUslt = frameHeader[0] == 'U'.code.toByte() &&
+                frameHeader[1] == 'S'.code.toByte() &&
+                frameHeader[2] == 'L'.code.toByte() &&
+                frameHeader[3] == 'T'.code.toByte()
+            val isSylt = !isUslt &&
+                frameHeader[0] == 'S'.code.toByte() &&
+                frameHeader[1] == 'Y'.code.toByte() &&
+                frameHeader[2] == 'L'.code.toByte() &&
+                frameHeader[3] == 'T'.code.toByte()
+
+            if ((isUslt || isSylt) && frameSize <= MAX_LYRIC_FRAME_BYTES) {
+                val frameBytes = ByteArray(frameSize)
+                if (!readFully(stream, frameBytes, frameSize)) break
+                consumed += frameSize
+
+                if (isUslt) {
+                    val lyricsText = parseUsltFrame(frameBytes, 0, frameSize)
+                    if (!lyricsText.isNullOrBlank()) {
+                        val parsed = LrcParser.parse(lyricsText, source = LyricsSource.EMBEDDED)
+                        if (parsed.lines.isNotEmpty()) return parsed
+                    }
+                } else {
+                    val syltLyrics = parseSyltFrame(frameBytes, 0, frameSize)
+                    if (syltLyrics != null && syltLyrics.lines.isNotEmpty()) {
+                        return syltLyrics
+                    }
+                }
+            } else {
+                if (!skipExactly(stream, frameSize.toLong())) break
+                consumed += frameSize
+            }
         }
 
         return null
     }
 
-    private fun parseId3v2Tag(tagData: ByteArray, length: Int, majorVersion: Int): LyricsContent? {
-        var offset = 0
-        while (offset + 10 <= length) {
-            // Check for padding (zero bytes)
-            if (tagData[offset] == 0.toByte()) break
-
-            val frameId = String(tagData, offset, 4, StandardCharsets.US_ASCII)
-            val frameSize = if (majorVersion >= 4) {
-                decodeSyncSafeInt(tagData, offset + 4)
-            } else {
-                decode32BitInt(tagData, offset + 4)
-            }
-
-            offset += 10
-            if (frameSize <= 0 || offset + frameSize > length) break
-
-            when (frameId) {
-                "USLT" -> {
-                    val lyricsText = parseUsltFrame(tagData, offset, frameSize)
-                    if (!lyricsText.isNullOrBlank()) {
-                        // Embedded USLT often contains LRC-formatted text.
-                        // LrcParser will detect timestamps if present.
-                        val parsed = LrcParser.parse(lyricsText, source = LyricsSource.EMBEDDED)
-                        if (parsed.lines.isNotEmpty()) return parsed
-                    }
-                }
-                "SYLT" -> {
-                    val syltLyrics = parseSyltFrame(tagData, offset, frameSize)
-                    if (syltLyrics != null && syltLyrics.lines.isNotEmpty()) {
-                        return syltLyrics
-                    }
-                }
-            }
-
-            offset += frameSize
+    private fun readFully(stream: InputStream, target: ByteArray, length: Int): Boolean {
+        var total = 0
+        while (total < length) {
+            val read = stream.read(target, total, length - total)
+            if (read == -1) return false
+            total += read
         }
-        return null
+        return true
+    }
+
+    private fun skipExactly(stream: InputStream, byteCount: Long): Boolean {
+        var remaining = byteCount
+        while (remaining > 0L) {
+            val skipped = stream.skip(remaining)
+            if (skipped > 0L) {
+                remaining -= skipped
+            } else {
+                // InputStream.skip() may return 0 without EOF; verify with single-byte drain.
+                if (stream.read() == -1) return false
+                remaining--
+            }
+        }
+        return true
     }
 
     private fun parseUsltFrame(data: ByteArray, offset: Int, size: Int): String? {

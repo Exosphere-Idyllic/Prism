@@ -73,6 +73,11 @@ class PlaylistRepositoryImpl(
             playlistDao.insertPlaylistSongAtEnd(playlistId, songId)
         }
 
+    override suspend fun addSongsToPlaylist(playlistId: Long, songIds: List<String>) =
+        withContext(dispatchers.io) {
+            playlistDao.insertPlaylistSongsAtEnd(playlistId, songIds)
+        }
+
     override suspend fun removeSongFromPlaylist(playlistId: Long, songId: String) =
         withContext(dispatchers.io) {
             playlistDao.deletePlaylistSong(playlistId, songId)

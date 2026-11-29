@@ -31,3 +31,4 @@ plugins {
 
 rootProject.name = "Prism"
 include(":app")
+include(":benchmark")

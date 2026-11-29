@@ -42,7 +42,14 @@ interface PlaylistDao {
     suspend fun isSongInPlaylist(playlistId: Long, songId: String): Boolean
 
     /** Returns the song IDs in a playlist, identified by name. */
-    @Query("SELECT songId FROM playlist_songs JOIN playlists ON playlists.id = playlist_songs.playlistId WHERE playlists.name = :name ORDER BY playlist_songs.position ASC")
+    @Query(
+        """
+        SELECT ps.songId FROM playlist_songs ps
+        INNER JOIN playlists p ON p.id = ps.playlistId
+        WHERE p.name = :name
+        ORDER BY ps.position ASC
+    """,
+    )
     fun getPlaylistSongIdsFlow(name: String): Flow<List<String>>
 
     @Query(
@@ -69,6 +76,38 @@ interface PlaylistDao {
     """,
     )
     suspend fun insertPlaylistSongAtEnd(playlistId: Long, songId: String)
+
+    /**
+     * Reads the current max position once and assigns monotonically increasing positions
+     * in-loop, avoiding N redundant `MAX(position)` subqueries inside the INSERT SELECT.
+     * Uses a single transaction (via [@Transaction]) so no interleaved writers can
+     * produce duplicate positions between the initial [maxPositionInPlaylist] read and
+     * the batch of [insertPlaylistSongAtPosition] calls.
+     */
+    @Query("SELECT COALESCE(MAX(position), -1) FROM playlist_songs WHERE playlistId = :playlistId")
+    suspend fun maxPositionInPlaylist(playlistId: Long): Int
+
+    @Query(
+        """
+        INSERT OR IGNORE INTO playlist_songs (playlistId, songId, position)
+        VALUES (:playlistId, :songId, :position)
+    """,
+    )
+    suspend fun insertPlaylistSongAtPosition(playlistId: Long, songId: String, position: Int)
+
+    /**
+     * Adds multiple songs to a playlist in a single transaction, preserving input order.
+     * Position is computed once from [maxPositionInPlaylist] and incremented in-process,
+     * eliminating the N × `MAX(position)` subquery overhead of the previous implementation.
+     */
+    @Transaction
+    suspend fun insertPlaylistSongsAtEnd(playlistId: Long, songIds: List<String>) {
+        if (songIds.isEmpty()) return
+        var nextPosition = maxPositionInPlaylist(playlistId) + 1
+        for (songId in songIds) {
+            insertPlaylistSongAtPosition(playlistId, songId, nextPosition++)
+        }
+    }
 
     /**
      * Atomically ensures a playlist exists by [name] and returns its row.

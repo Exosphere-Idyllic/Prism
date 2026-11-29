@@ -27,7 +27,7 @@ import com.example.prism.data.entity.SongFts
         AlbumFts::class,
         ArtistFts::class,
     ],
-    version = 5,
+    version = 6,
     autoMigrations = [
         AutoMigration(from = 1, to = 2),
     ],
@@ -200,21 +200,51 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        internal val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // 1. Composite indices for songs (covering album and artist detail queries)
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_songs_albumId_track_title` ON `songs` (`albumId`, `track`, `title`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_songs_artist_title` ON `songs` (`artist`, `title`)")
+
+                // 2. Covering index for getAllSongIds(): replaces single-column title index so
+                //    `SELECT id FROM songs ORDER BY title ASC` executes as an index-only scan.
+                db.execSQL("DROP INDEX IF EXISTS `index_songs_title`")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_songs_title_id` ON `songs` (`title`, `id`)")
+
+                // 3. Drop redundant single-column indices covered by the composite indices
+                db.execSQL("DROP INDEX IF EXISTS `index_songs_artist`")
+                db.execSQL("DROP INDEX IF EXISTS `index_songs_albumId`")
+
+                // 4. Covering index for playlist_songs
+                db.execSQL("DROP INDEX IF EXISTS `index_playlist_songs_playlistId_position`")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_playlist_songs_playlistId_position_songId` ON `playlist_songs` (`playlistId`, `position`, `songId`)")
+            }
+        }
+
         fun build(context: Context): AppDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
                 AppDatabase::class.java,
                 "music_database",
             )
-                .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                 .addCallback(
                     object : Callback() {
                         override fun onOpen(db: SupportSQLiteDatabase) {
                             super.onOpen(db)
                             db.execSQL("PRAGMA foreign_keys = ON;")
+                            // journal_size_limit returns the resulting limit row; Android's execSQL()
+                            // throws SQLiteException on statements that return rows.
+                            db.query("PRAGMA journal_size_limit = 1048576;").use { it.moveToFirst() }
+                            db.execSQL("PRAGMA synchronous = NORMAL;")
+                            // Keep temp B-trees in memory instead of on-disk tmp files.
+                            db.execSQL("PRAGMA temp_store = MEMORY;")
+                            // 4 MB page cache (negative = KiB). Helps large scans stay in cache.
+                            db.execSQL("PRAGMA cache_size = -4000;")
                         }
                     },
                 )
+                .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
                 .build()
     }
 }

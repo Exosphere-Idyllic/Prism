@@ -11,7 +11,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
@@ -29,15 +29,23 @@ class EqualizerRepositoryImpl(
     private val _equalizerConfig = MutableStateFlow(EqualizerConfig())
     override val equalizerConfig: StateFlow<EqualizerConfig> = _equalizerConfig.asStateFlow()
 
+    @Volatile
+    private var hasLocalMutation = false
+
     init {
         scope.launch(dispatchers.io) {
-            preferences.equalizerConfigFlow
-                .distinctUntilChanged()
-                .collect { updated ->
-                    _equalizerConfig.update { current ->
-                        if (updated != current) updated else current
-                    }
+            // One-shot initial load from DataStore avoids a feedback loop where each
+            // saveEqualizerConfig() triggers a fresh JSON deserialization from DataStore.
+            val initial = try {
+                preferences.equalizerConfigFlow.firstOrNull()
+            } catch (_: Exception) {
+                null
+            }
+            if (initial != null && !hasLocalMutation) {
+                _equalizerConfig.update { current ->
+                    if (!hasLocalMutation && initial != current) initial else current
                 }
+            }
         }
     }
 
@@ -114,6 +122,7 @@ class EqualizerRepositoryImpl(
     }
 
     override suspend fun updateConfig(transform: (EqualizerConfig) -> EqualizerConfig) {
+        hasLocalMutation = true
         val newConfig = _equalizerConfig.updateAndGet(transform)
         withContext(dispatchers.io) {
             saveMutex.withLock {

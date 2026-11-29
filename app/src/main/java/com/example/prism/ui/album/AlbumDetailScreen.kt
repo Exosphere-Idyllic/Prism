@@ -2,12 +2,13 @@ package com.example.prism.ui.album
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -17,22 +18,28 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.prism.R
 import com.example.prism.core.util.resolveArtistName
 import com.example.prism.data.entity.Song
 import com.example.prism.ui.components.AlbumHeroArtwork
+import com.example.prism.ui.components.ArtworkEditBadge
 import com.example.prism.ui.components.DetailHeroHeader
 import com.example.prism.ui.components.DetailSongList
 import com.example.prism.ui.components.DetailTopBar
+import com.example.prism.ui.components.EditArtworkDialog
 import com.example.prism.ui.library.LibraryViewModel
 import com.example.prism.ui.player.PlaybackViewModel
-import com.example.prism.ui.theme.*
+import com.example.prism.ui.theme.AppBackgroundBrush
+import com.example.prism.ui.theme.AppSurface
+import com.example.prism.ui.theme.PrismTheme
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableSet
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.persistentSetOf
 import kotlinx.collections.immutable.toImmutableList
-import kotlinx.coroutines.launch
 
 @Composable
 fun AlbumDetailScreen(
@@ -48,8 +55,8 @@ fun AlbumDetailScreen(
     val rawSongs by remember(albumId) { libraryViewModel.getSongsByAlbum(albumId) }
         .collectAsStateWithLifecycle(initialValue = emptyList())
     val songs = remember(rawSongs) { rawSongs.toImmutableList() }
-    val albums by libraryViewModel.albumsFlow.collectAsStateWithLifecycle(emptyList())
-    val currentAlbum = remember(albums, albumId) { albums.firstOrNull { it.id == albumId } }
+    val currentAlbum by remember(albumId) { libraryViewModel.getAlbumById(albumId) }
+        .collectAsStateWithLifecycle(initialValue = null)
     val effectiveCustomCoverUri = currentAlbum?.customCoverUri ?: customCoverUri
 
     val favoriteSongIds by libraryViewModel.favoriteSongIds.collectAsStateWithLifecycle()
@@ -67,6 +74,7 @@ fun AlbumDetailScreen(
     val onToggleFavorite = remember(libraryViewModel) {
         { song: Song -> libraryViewModel.toggleFavorite(song) }
     }
+    val onEditCover = remember { { showEditCoverDialog = true } }
 
     AlbumDetailContent(
         albumId = albumId,
@@ -81,24 +89,16 @@ fun AlbumDetailScreen(
         onPlayAll = onPlayAll,
         onPlaySong = onPlaySong,
         onToggleFavorite = onToggleFavorite,
-        onEditCover = { showEditCoverDialog = true },
+        onEditCover = onEditCover,
         modifier = modifier,
     )
 
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val coroutineScope = androidx.compose.runtime.rememberCoroutineScope()
-
     if (showEditCoverDialog) {
-        com.example.prism.ui.components.EditArtworkDialog(
+        EditArtworkDialog(
             title = albumName,
             currentCustomUri = effectiveCustomCoverUri,
             onSave = { uri ->
-                val oldUri = effectiveCustomCoverUri
-                if (oldUri.isNotEmpty() && oldUri != uri) {
-                    coroutineScope.launch {
-                        com.example.prism.data.artwork.ArtworkStorage.deleteIfInternalFile(context, oldUri)
-                    }
-                }
+                // Old internal file cleanup runs non-cancellably inside LibraryRepositoryImpl
                 libraryViewModel.updateAlbumCover(albumId, uri)
             },
             onDismiss = { showEditCoverDialog = false }
@@ -143,48 +143,6 @@ fun AlbumDetailContent(
                 onBack = onBack
             )
 
-            DetailHeroHeader(
-                title = albumName,
-                subtitle = artistName,
-                actionButtonText = stringResource(R.string.play_album),
-                onActionClick = onPlayAll,
-                artwork = {
-                    Box(
-                        modifier = Modifier
-                            .size(160.dp)
-                            .clip(RoundedCornerShape(20.dp))
-                            .background(AppSurface)
-                            .clickable { onEditCover() }
-                    ) {
-                        AlbumHeroArtwork(
-                            albumId = albumId,
-                            coverUri = coverPath.ifEmpty { songs.firstOrNull()?.artworkUri ?: "" },
-                            customCoverUri = customCoverUri.ifEmpty { songs.firstOrNull()?.customArtworkUri ?: "" },
-                            contentDescription = stringResource(R.string.cd_album_art),
-                            size = 256,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                        // Edit Badge
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .padding(8.dp)
-                                .size(32.dp)
-                                .clip(CircleShape)
-                                .background(AppSurface.copy(alpha = 0.85f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Edit,
-                                contentDescription = stringResource(R.string.cd_edit_artwork),
-                                tint = AppTextPrimary,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                    }
-                }
-            )
-
             DetailSongList(
                 songs = songs,
                 currentSongId = currentSongId,
@@ -192,8 +150,66 @@ fun AlbumDetailContent(
                 favoriteSongIds = favoriteSongIds,
                 onSongSelected = onPlaySong,
                 onFavoriteToggle = onToggleFavorite,
+                headerContent = {
+                    DetailHeroHeader(
+                        title = albumName,
+                        subtitle = artistName,
+                        actionButtonText = stringResource(R.string.play_album),
+                        onActionClick = onPlayAll,
+                        artwork = {
+                            Box(
+                                modifier = Modifier
+                                    .size(160.dp)
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .background(AppSurface)
+                                    .clickable(onClick = onEditCover)
+                            ) {
+                                AlbumHeroArtwork(
+                                    albumId = albumId,
+                                    coverUri = coverPath.ifEmpty { songs.firstOrNull()?.artworkUri ?: "" },
+                                    customCoverUri = customCoverUri.ifEmpty { songs.firstOrNull()?.customArtworkUri ?: "" },
+                                    contentDescription = stringResource(R.string.cd_album_art),
+                                    size = 256,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                ArtworkEditBadge(
+                                    contentDescription = stringResource(R.string.cd_edit_artwork),
+                                    badgeSize = 32.dp,
+                                    iconSize = 16.dp,
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .padding(8.dp),
+                                )
+                            }
+                        }
+                    )
+                },
                 modifier = Modifier.weight(1f)
             )
         }
+    }
+}
+
+@Preview(showBackground = true, backgroundColor = 0xFF0A0A0F, widthDp = 390, heightDp = 844)
+@Composable
+private fun AlbumDetailContentPreview() {
+    PrismTheme {
+        AlbumDetailContent(
+            albumId = 3L,
+            albumName = "Currents",
+            coverPath = "",
+            customCoverUri = "",
+            songs = persistentListOf(
+                Song("1", "Let It Happen", "Tame Impala", "Currents", 3L, "", "", 467_000L, 0L),
+                Song("2", "The Less I Know The Better", "Tame Impala", "Currents", 3L, "", "", 216_000L, 0L),
+            ),
+            currentSongId = "1",
+            isPlaying = true,
+            favoriteSongIds = persistentSetOf("1"),
+            onBack = {},
+            onPlayAll = {},
+            onPlaySong = {},
+            onToggleFavorite = {},
+        )
     }
 }

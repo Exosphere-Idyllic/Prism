@@ -17,6 +17,7 @@ import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionResult
+import com.example.prism.core.util.DispatcherProvider
 import com.example.prism.domain.model.equalizer.EqBand
 import com.example.prism.domain.model.equalizer.EqualizerConfig
 import com.example.prism.domain.model.equalizer.EqualizerPresets
@@ -27,6 +28,8 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
@@ -38,9 +41,10 @@ class PlaybackService : MediaSessionService(), KoinComponent {
     private var mediaSession: MediaSession? = null
     private val equalizerAudioProcessor: EqualizerAudioProcessor by inject()
     private val equalizerRepository: EqualizerRepository by inject()
+    private val dispatchers: DispatcherProvider by inject()
 
     /** Coroutine scope for service-lifetime async work (e.g. CoilBitmapLoader). */
-    private val serviceScope = CoroutineScope(SupervisorJob())
+    private val serviceScope by lazy { CoroutineScope(SupervisorJob() + dispatchers.default) }
 
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -52,12 +56,13 @@ class PlaybackService : MediaSessionService(), KoinComponent {
             .setUsage(C.USAGE_MEDIA)
             .build()
 
+        // Local audio storage needs shallow buffering — reduces ExoPlayer startup latency and native RAM.
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                /* minBufferMs              */ 15_000,
-                /* maxBufferMs              */ 30_000,
-                /* bufferForPlaybackMs      */ 1_500,
-                /* bufferForPlaybackAfterRebufferMs */ 5_000,
+                /* minBufferMs              */ 10_000,
+                /* maxBufferMs              */ 20_000,
+                /* bufferForPlaybackMs      */ 500,
+                /* bufferForPlaybackAfterRebufferMs */ 1_500,
             )
             .build()
 
@@ -87,7 +92,7 @@ class PlaybackService : MediaSessionService(), KoinComponent {
         mediaSession = MediaSession.Builder(this, player)
             .setBitmapLoader(
                 CacheBitmapLoader(
-                    CoilBitmapLoader(context = this, scope = serviceScope)
+                    CoilBitmapLoader(context = this, scope = serviceScope, dispatchers = dispatchers)
                 )
             )
             .setSessionActivity(sessionActivity)
@@ -119,14 +124,26 @@ class PlaybackService : MediaSessionService(), KoinComponent {
                 ): ListenableFuture<SessionResult> {
                     when (customCommand.customAction) {
                         EqualizerCommands.COMMAND_SET_EQ_CONFIG -> {
-                            val configJson = args.getString(EqualizerCommands.EXTRA_CONFIG_JSON)
-                            if (configJson != null) {
-                                try {
-                                    val config = json.decodeFromString<EqualizerConfig>(configJson)
-                                    equalizerAudioProcessor.setConfig(config)
-                                    updateAudioOffload(player, config.enabled)
-                                } catch (e: Exception) {
-                                    Timber.e(e, "Error decoding EqualizerConfig in onCustomCommand")
+                            // Single-process fast path: the in-memory repository already holds the
+                            // latest deserialized EqualizerConfig, avoiding Main-thread JSON parsing.
+                            if (controller.packageName == packageName) {
+                                val config = equalizerRepository.equalizerConfig.value
+                                equalizerAudioProcessor.setConfig(config)
+                                updateAudioOffload(player, config.enabled)
+                            } else {
+                                val configJson = args.getString(EqualizerCommands.EXTRA_CONFIG_JSON)
+                                if (configJson != null) {
+                                    serviceScope.launch(dispatchers.default) {
+                                        try {
+                                            val config = json.decodeFromString<EqualizerConfig>(configJson)
+                                            equalizerAudioProcessor.setConfig(config)
+                                            withContext(dispatchers.main) {
+                                                updateAudioOffload(player, config.enabled)
+                                            }
+                                        } catch (e: Exception) {
+                                            Timber.e(e, "Error decoding EqualizerConfig in onCustomCommand")
+                                        }
+                                    }
                                 }
                             }
                         }

@@ -25,6 +25,12 @@ interface EqualizerController {
     /** Actualiza la lista completa de bandas. */
     suspend fun setBands(bands: List<EqBand>)
 
+    /** Actualiza preamplificación y bandas en un único guardado atómico. */
+    suspend fun setPreampAndBands(preampDb: Float, bands: List<EqBand>) {
+        setPreamp(preampDb)
+        setBands(bands)
+    }
+
     /** Aplica un preset por nombre. */
     suspend fun applyPreset(presetName: String)
 

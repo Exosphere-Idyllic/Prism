@@ -28,6 +28,15 @@ interface EqualizerRepository {
     /** Actualiza la lista completa de bandas en un único paso atómico. */
     suspend fun setBands(bands: List<EqBand>)
 
+    /** Actualiza preamplificación y bandas en una sola transacción atómica de DataStore. */
+    suspend fun setPreampAndBands(preampDb: Float, bands: List<EqBand>) = updateConfig { current ->
+        current.copy(
+            preampDb = preampDb,
+            bands = bands,
+            selectedPreset = if (current.mode == EqualizerMode.SIMPLE) "Custom" else null,
+        )
+    }
+
     /** Aplica un perfil predefinido por nombre (ej. "Rock", "Pop", "Bass Boost"). */
     suspend fun applyPreset(presetName: String)
 

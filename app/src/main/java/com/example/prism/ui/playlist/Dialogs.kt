@@ -6,30 +6,30 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.res.stringResource
 import com.example.prism.R
 import com.example.prism.data.entity.Song
 import com.example.prism.domain.model.PlaylistWithCount
 import com.example.prism.domain.repository.PlaylistRepository
+import com.example.prism.ui.components.PrismTextField
 import com.example.prism.ui.theme.*
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
 
 @Composable
 fun AddToPlaylistDialog(
     song: Song,
-    playlists: List<PlaylistWithCount>,
+    playlists: ImmutableList<PlaylistWithCount>,
     onSelectPlaylist: (Long) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -44,7 +44,7 @@ fun AddToPlaylistDialog(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth().weight(1f)
                 ) {
-                    items(playlists, key = { it.id }) { playlist ->
+                    items(playlists, key = { it.id }, contentType = { "playlist_dialog_item" }) { playlist ->
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -90,25 +90,12 @@ fun CreatePlaylistDialog(
             Column(modifier = Modifier.fillMaxWidth()) {
                 Text(stringResource(R.string.enter_playlist_name), color = AppTextSecondary, fontSize = 13.sp)
                 Spacer(modifier = Modifier.height(12.dp))
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(AppSurface2)
-                        .padding(horizontal = 12.dp, vertical = 10.dp)
-                ) {
-                    if (text.isEmpty()) {
-                        Text(stringResource(R.string.playlist_name_hint), color = AppTextSecondary.copy(alpha = 0.6f), fontSize = 14.sp)
-                    }
-                    BasicTextField(
-                        value = text,
-                        onValueChange = { text = it },
-                        singleLine = true,
-                        textStyle = TextStyle(color = AppTextPrimary, fontSize = 14.sp),
-                        cursorBrush = SolidColor(AppAccentSoft),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
+                PrismTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    placeholder = stringResource(R.string.playlist_name_hint),
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
         },
         confirmButton = {
@@ -128,4 +115,30 @@ fun CreatePlaylistDialog(
         },
         containerColor = AppSurface
     )
+}
+
+@Preview(showBackground = true, backgroundColor = 0xFF0A0A0F)
+@Composable
+private fun AddToPlaylistDialogPreview() {
+    PrismTheme {
+        AddToPlaylistDialog(
+            song = Song(
+                id = "1",
+                title = "Midnight City",
+                artist = "M83",
+                album = "Hurry Up",
+                albumId = 1L,
+                mediaUri = "",
+                artworkUri = "",
+                duration = 243_000L,
+                dateModified = 0L,
+            ),
+            playlists = persistentListOf(
+                PlaylistWithCount(1L, "Favorites", 0L, 0L, 12),
+                PlaylistWithCount(2L, "Late Night Drive", 0L, 0L, 8),
+            ),
+            onSelectPlaylist = {},
+            onDismiss = {},
+        )
+    }
 }

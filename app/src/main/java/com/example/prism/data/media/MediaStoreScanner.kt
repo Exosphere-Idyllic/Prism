@@ -69,9 +69,7 @@ class MediaStoreScannerImpl(
 
     companion object {
         private const val RECONCILE_INTERVAL_MS = 5 * 60 * 1000L
-    }
-
-    // Shared MediaStore projection — declared once, reused by all query helpers.
+    }    // Shared MediaStore projection — declared once, reused by all query helpers.
     private val songProjection = arrayOf(
         MediaStore.Audio.Media._ID,
         MediaStore.Audio.Media.TITLE,
@@ -85,6 +83,10 @@ class MediaStoreScannerImpl(
 
     init {
         scope.launch(dispatchers.io) {
+            // Restore persisted lastFullReconcileMs so the reconciliation window survives
+            // process restarts — avoids a redundant full scan on every cold start.
+            lastFullReconcileMs = scanPreferences.getLastFullReconcileTimestamp()
+
             launch {
                 @OptIn(kotlinx.coroutines.FlowPreview::class)
                 contentObserverEvents
@@ -137,16 +139,13 @@ class MediaStoreScannerImpl(
             }
         }
         if (hasStarted.compareAndSet(false, true)) {
-            // Delay the first automatic scan by 200 ms when the database already has songs.
-            // Reduced from 800 ms: the scanner now starts from ProcessLifecycleOwner.onStart
-            // (after first frame is drawn), so the Compose layout and initial Paging query
-            // have already finished before this delay even begins.
-            // When the DB is empty (first install / full-scan), trigger immediately so the
-            // loading spinner shows and data appears as fast as possible.
+            // Defer initial incremental scan past the cold-start frame window (1200 ms) when
+            // songs already exist in Room so MediaStore Binder queries never contend with first
+            // frame layout or initial Paging load.
             val hasSongsAlready = database.songDao().getSongCountSync() > 0
             if (hasSongsAlready) {
                 scope.launch(dispatchers.io) {
-                    kotlinx.coroutines.delay(200)
+                    kotlinx.coroutines.delay(1200)
                     scanRequests.trySend(false)
                 }
             } else {
@@ -192,45 +191,38 @@ class MediaStoreScannerImpl(
             (System.currentTimeMillis() - lastFullReconcileMs >= RECONCILE_INTERVAL_MS)
 
         try {
-            val mediaStoreIds = if (shouldReconcile) queryMediaStoreIds() else null
-            ScanProbe.onPhase("queryMediaStoreIds")
+            // Single lightweight MediaStore pass (_ID + DATE_MODIFIED) replaces separate
+            // ID-list + DATE_MODIFIED queries during reconciliation (~125 ms saved on cold scans).
+            val mediaStoreEntries = if (shouldReconcile) queryMediaStoreEntries() else null
+            ScanProbe.onPhase("queryMediaStoreEntries")
 
             val toUpsert = mutableListOf<Song>()
             val toDelete = mutableListOf<String>()
 
-            if (mediaStoreIds != null) {
+            if (mediaStoreEntries != null) {
                 lastFullReconcileMs = System.currentTimeMillis()
+                scanPreferences.setLastFullReconcileTimestamp(lastFullReconcileMs)
                 if (isFullScan) {
                     toUpsert.addAll(querySongsFromMediaStore())
                 } else {
-                    val roomIdsLong = roomSongsInfo.keys.asSequence().mapNotNull { it.toLongOrNull() }.toSet()
-                    val addedIds = mediaStoreIds - roomIdsLong
-                    val upsertedIds = mutableSetOf<String>()
+                    val changedOrAddedIds = mutableSetOf<Long>()
 
-                    // 1. Detect newly added songs
-                    if (addedIds.isNotEmpty()) {
-                        val addedSongs = querySongsFromMediaStore(byIds = addedIds)
-                        toUpsert.addAll(addedSongs)
-                        addedSongs.forEach { upsertedIds.add(it.id) }
-                    }
-
-                    // 2. Detect modified songs based on modification timestamp
-                    if (lastScanTimestamp > 0L) {
-                        val modifiedSongs = querySongsFromMediaStore(modifiedAfter = lastScanTimestamp)
-                        for (song in modifiedSongs) {
-                            val dbInfo = roomSongsInfo[song.id]
-                            if ((dbInfo == null) || (song.dateModified > dbInfo.dateModified)) {
-                                if (upsertedIds.add(song.id)) {
-                                    toUpsert.add(song)
-                                }
-                            }
+                    // 1. Detect added or modified songs in memory without hitting MediaStore a second time
+                    for ((msId, msDateModified) in mediaStoreEntries) {
+                        val dbInfo = roomSongsInfo[msId.toString()]
+                        if (dbInfo == null || msDateModified > dbInfo.dateModified) {
+                            changedOrAddedIds.add(msId)
                         }
                     }
 
-                    // 3. Detect deleted songs
+                    if (changedOrAddedIds.isNotEmpty()) {
+                        toUpsert.addAll(querySongsFromMediaStore(byIds = changedOrAddedIds))
+                    }
+
+                    // 2. Detect deleted songs
                     for (dbId in roomSongsInfo.keys) {
                         val dbIdLong = dbId.toLongOrNull() ?: -1L
-                        if (!mediaStoreIds.contains(dbIdLong)) {
+                        if (!mediaStoreEntries.containsKey(dbIdLong)) {
                             toDelete.add(dbId)
                         }
                     }
@@ -271,33 +263,34 @@ class MediaStoreScannerImpl(
             upsertCount = toUpsert.size
             deleteCount = toDelete.size
 
-            withContext(NonCancellable) {
-                database.withTransaction {
-                    if (toUpsert.isNotEmpty()) {
-                        toUpsert.chunked(200).forEach { chunk -> songDao.upsertPreservingUserFields(chunk) }
-                    }
-                    ScanProbe.onPhase("upsert")
-                    if (toDelete.isNotEmpty()) {
-                        toDelete.chunked(200).forEach { chunk ->
-                            songDao.deleteSongsByIds(chunk)
-                        }
-                    }
-                    ScanProbe.onPhase("delete")
-
-                    if (hasChanges || isFullScan) {
-                        metadataUpdater.updateMetadata(toUpsert, oldSongs, songsToDelete, isFullScan)
-                    }
-                    ScanProbe.onPhase("metadataSync")
-                }
-            }
-
+            // Skip the Room write transaction completely on 0-change incremental scans
             if (hasChanges || isFullScan) {
+                withContext(NonCancellable) {
+                    database.withTransaction {
+                        if (toUpsert.isNotEmpty()) {
+                            toUpsert.chunked(200).forEach { chunk ->
+                                songDao.upsertPreservingUserFields(chunk, existingSyncInfo = roomSongsInfo)
+                            }
+                        }
+                        ScanProbe.onPhase("upsert")
+                        if (toDelete.isNotEmpty()) {
+                            toDelete.chunked(200).forEach { chunk ->
+                                songDao.deleteSongsByIds(chunk)
+                            }
+                        }
+                        ScanProbe.onPhase("delete")
+
+                        metadataUpdater.updateMetadata(toUpsert, oldSongs, songsToDelete, isFullScan)
+                        ScanProbe.onPhase("metadataSync")
+                    }
+                }
+
                 val changedSongIds = (toUpsert.map { it.id } + toDelete).distinct()
                 val changedAlbumIds = (toUpsert.map { it.albumId } + oldSongs.map { it.albumId } + songsToDelete.map { it.albumId }).distinct()
                 onScanChanged?.invoke(changedSongIds, changedAlbumIds, isFullScan)
-            }
 
-            scanPreferences.setLastScanTimestamp((System.currentTimeMillis() / 1000L) - 5)
+                scanPreferences.setLastScanTimestamp((System.currentTimeMillis() / 1000L) - 5)
+            }
             ScanProbe.onPhase("setLastScanTimestamp")
         } catch (e: Exception) {
             Timber.e(e, "Error during scan")
@@ -307,23 +300,27 @@ class MediaStoreScannerImpl(
         }
     }
 
-    private fun queryMediaStoreIds(): Set<Long>? {
-        val set = mutableSetOf<Long>()
+    private fun queryMediaStoreEntries(): Map<Long, Long>? {
+        val map = HashMap<Long, Long>(512)
         val uri = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
-        val projection = arrayOf(MediaStore.Audio.Media._ID)
+        val projection = arrayOf(
+            MediaStore.Audio.Media._ID,
+            MediaStore.Audio.Media.DATE_MODIFIED,
+        )
         val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0"
         try {
             app.contentResolver.query(uri, projection, selection, null, null)?.use { cursor ->
                 val idCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
+                val dateCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_MODIFIED)
                 while (cursor.moveToNext()) {
-                    set.add(cursor.getLong(idCol))
+                    map[cursor.getLong(idCol)] = cursor.getLong(dateCol)
                 }
             } ?: return null
         } catch (e: Exception) {
-            Timber.e(e, "Failed to query MediaStore IDs")
+            Timber.e(e, "Failed to query MediaStore entries")
             return null
         }
-        return set
+        return map
     }
 
     /**

@@ -76,4 +76,59 @@ class EmbeddedLyricsExtractorTest {
         assertEquals("Hello from embedded lyrics", result.lines[0].text)
         assertEquals("Second line here", result.lines[1].text)
     }
+
+    @Test
+    fun extractFromStream_skipsLargeApicBeforeUslt_extractsLyricsCleanly() {
+        val lyricsText = "Line after large APIC"
+        val out = ByteArrayOutputStream()
+
+        // ID3v2.3 header
+        out.write("ID3".toByteArray(StandardCharsets.US_ASCII))
+        out.write(3)
+        out.write(0)
+        out.write(0)
+
+        // Large APIC frame (128 KB dummy payload) that must be skipped without large heap allocation
+        val apicPayload = ByteArray(128 * 1024) { 0x55 }
+        val apicHeader = ByteArrayOutputStream().apply {
+            write("APIC".toByteArray(StandardCharsets.US_ASCII))
+            val s = apicPayload.size
+            write((s shr 24) and 0xFF)
+            write((s shr 16) and 0xFF)
+            write((s shr 8) and 0xFF)
+            write(s and 0xFF)
+            write(0); write(0)
+        }.toByteArray()
+
+        // Followed by USLT frame
+        val usltPayload = ByteArrayOutputStream().apply {
+            write(0) // ISO-8859-1
+            write("eng".toByteArray(StandardCharsets.US_ASCII))
+            write(0)
+            write(lyricsText.toByteArray(StandardCharsets.ISO_8859_1))
+        }.toByteArray()
+        val usltHeader = ByteArrayOutputStream().apply {
+            write("USLT".toByteArray(StandardCharsets.US_ASCII))
+            val s = usltPayload.size
+            write((s shr 24) and 0xFF)
+            write((s shr 16) and 0xFF)
+            write((s shr 8) and 0xFF)
+            write(s and 0xFF)
+            write(0); write(0)
+        }.toByteArray()
+
+        val tagPayloadSize = apicHeader.size + apicPayload.size + usltHeader.size + usltPayload.size
+        out.write((tagPayloadSize shr 21) and 0x7F)
+        out.write((tagPayloadSize shr 14) and 0x7F)
+        out.write((tagPayloadSize shr 7) and 0x7F)
+        out.write(tagPayloadSize and 0x7F)
+
+        out.write(apicHeader); out.write(apicPayload)
+        out.write(usltHeader); out.write(usltPayload)
+
+        val result = EmbeddedLyricsExtractor.extractFromStream(ByteArrayInputStream(out.toByteArray()))
+        assertNotNull(result)
+        assertEquals(LyricsSource.EMBEDDED, result!!.source)
+        assertEquals("Line after large APIC", result.lines.single().text)
+    }
 }

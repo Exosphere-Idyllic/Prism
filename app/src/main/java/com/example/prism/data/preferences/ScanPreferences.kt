@@ -14,6 +14,7 @@ private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(na
 
 class ScanPreferences(private val context: Context) {
     private val lastScanKey = longPreferencesKey("last_scan_timestamp")
+    private val lastFullReconcileKey = longPreferencesKey("last_full_reconcile_timestamp")
 
     suspend fun getLastScanTimestamp(): Long {
         return try {
@@ -28,6 +29,27 @@ class ScanPreferences(private val context: Context) {
             context.dataStore.edit { it[lastScanKey] = timestamp }
         } catch (e: Exception) {
             Timber.e(e, "Error saving last scan timestamp to DataStore")
+        }
+    }
+
+    /**
+     * Persists the wall-clock timestamp of the last full MediaStore reconciliation.
+     * Read at startup so [MediaStoreScannerImpl] can skip the reconciliation window
+     * correctly even after a cold start.
+     */
+    suspend fun getLastFullReconcileTimestamp(): Long {
+        return try {
+            context.dataStore.data.map { it[lastFullReconcileKey] ?: 0L }.first()
+        } catch (_: Exception) {
+            0L
+        }
+    }
+
+    suspend fun setLastFullReconcileTimestamp(timestamp: Long) {
+        try {
+            context.dataStore.edit { it[lastFullReconcileKey] = timestamp }
+        } catch (e: Exception) {
+            Timber.e(e, "Error saving last full reconcile timestamp to DataStore")
         }
     }
 }

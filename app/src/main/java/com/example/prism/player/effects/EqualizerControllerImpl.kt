@@ -57,6 +57,10 @@ class EqualizerControllerImpl(
         equalizerRepository.setBands(bands)
     }
 
+    override suspend fun setPreampAndBands(preampDb: Float, bands: List<EqBand>) {
+        equalizerRepository.setPreampAndBands(preampDb, bands)
+    }
+
     override suspend fun applyPreset(presetName: String) {
         equalizerRepository.applyPreset(presetName)
     }

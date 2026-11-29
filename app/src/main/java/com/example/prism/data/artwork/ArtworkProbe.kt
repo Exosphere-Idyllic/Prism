@@ -19,6 +19,7 @@ object ArtworkProbe {
     private var negMisses = 0
 
     // Fetch strategy counters
+    private var diskCacheHits = 0
     private var customUriHits = 0
     private var systemThumbHits = 0
     private var embeddedHits = 0
@@ -30,6 +31,7 @@ object ArtworkProbe {
 
     @Synchronized fun onNegativeHit() { if (BuildConfig.DEBUG) negHits++ }
     @Synchronized fun onNegativeMiss() { if (BuildConfig.DEBUG) negMisses++ }
+    @Synchronized fun onDiskCacheHit() { if (BuildConfig.DEBUG) diskCacheHits++ }
     @Synchronized fun onCustomUri() { if (BuildConfig.DEBUG) customUriHits++ }
     @Synchronized fun onSystemThumb() { if (BuildConfig.DEBUG) systemThumbHits++ }
     @Synchronized fun onEmbedded() { if (BuildConfig.DEBUG) embeddedHits++ }
@@ -52,11 +54,12 @@ object ArtworkProbe {
         Log.d(TAG, buildString {
             append("neg_cache hits=%d misses=%d (%.1f%% hit-rate)".format(negHits, negMisses, hitRate))
             append(" | fetches total=%d rate=%.1f/s".format(totalFetches, fetchesPerSec))
-            append(" custom=%d thumb=%d embedded=%d net=%d null=%d".format(
-                customUriHits, systemThumbHits, embeddedHits, networkHits, nullFetches))
+            append(" disk=%d custom=%d thumb=%d embedded=%d net=%d null=%d".format(
+                diskCacheHits, customUriHits, systemThumbHits, embeddedHits, networkHits, nullFetches))
         })
 
         negHits = 0; negMisses = 0
+        diskCacheHits = 0
         customUriHits = 0; systemThumbHits = 0; embeddedHits = 0
         networkHits = 0; totalFetches = 0; nullFetches = 0
         lastReportMs = now
@@ -65,6 +68,7 @@ object ArtworkProbe {
     @Synchronized
     fun reset() {
         negHits = 0; negMisses = 0
+        diskCacheHits = 0
         customUriHits = 0; systemThumbHits = 0; embeddedHits = 0
         networkHits = 0; totalFetches = 0; nullFetches = 0
         lastReportMs = 0

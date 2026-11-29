@@ -308,4 +308,54 @@ class EqualizerAudioProcessorPerformanceTest {
         // After flush, filter state is zero so silence in → silence out
         assertEquals("Filter state should be cleared after flush: max output=$maxAbsOut", 0, maxAbsOut)
     }
+
+    @Test
+    fun stereo10BandRock_isolatesLeftAndRightChannels_zeroCrosstalk() {
+        val format = AudioFormat(44100, 2, C.ENCODING_PCM_16BIT)
+        processor.configure(format)
+        processor.flush()
+
+        val rockGains = com.example.prism.domain.model.equalizer.EqualizerPresets.getGains("Rock")!!
+        val freqs = floatArrayOf(31f, 62f, 125f, 250f, 500f, 1_000f, 2_000f, 4_000f, 8_000f, 16_000f)
+        processor.setConfig(
+            EqualizerConfig(
+                enabled = true,
+                preampDb = -2f,
+                bands = freqs.mapIndexed { idx, freq ->
+                    EqBand(
+                        id = idx,
+                        enabled = true,
+                        type = EqFilterType.BELL,
+                        frequencyHz = freq,
+                        gainDb = rockGains[idx],
+                        q = 1.414f,
+                    )
+                },
+                limiterEnabled = true,
+            )
+        )
+
+        val frames = 512
+        val inputBuffer = ByteBuffer.allocateDirect(frames * 4).order(ByteOrder.nativeOrder())
+        for (i in 0 until frames) {
+            val t = i.toDouble() / 44100.0
+            val leftSample = (12000.0 * kotlin.math.sin(2.0 * Math.PI * 1000.0 * t)).toInt().toShort()
+            inputBuffer.putShort(leftSample) // L channel: 1 kHz sine
+            inputBuffer.putShort(0)          // R channel: complete silence
+        }
+        inputBuffer.flip()
+
+        processor.queueInput(inputBuffer)
+        val output = processor.output
+
+        assertEquals(frames * 4, output.remaining())
+        var maxLeft = 0
+        var maxRight = 0
+        while (output.hasRemaining()) {
+            maxLeft = maxOf(maxLeft, kotlin.math.abs(output.short.toInt()))
+            maxRight = maxOf(maxRight, kotlin.math.abs(output.short.toInt()))
+        }
+        assertTrue("Left channel must contain filtered audio", maxLeft > 1000)
+        assertEquals("Right channel must stay silent without L->R crosstalk", 0, maxRight)
+    }
 }

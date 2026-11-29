@@ -1,7 +1,11 @@
 package com.example.prism.ui.artist
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -11,8 +15,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.pluralStringResource
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -23,9 +27,14 @@ import com.example.prism.ui.components.DetailSongList
 import com.example.prism.ui.components.DetailTopBar
 import com.example.prism.ui.library.LibraryViewModel
 import com.example.prism.ui.player.PlaybackViewModel
-import com.example.prism.ui.theme.*
+import com.example.prism.ui.theme.AppAccentBg
+import com.example.prism.ui.theme.AppAccentSoft
+import com.example.prism.ui.theme.AppBackgroundBrush
+import com.example.prism.ui.theme.PrismTheme
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableSet
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.persistentSetOf
 import kotlinx.collections.immutable.toImmutableList
 
 @Composable
@@ -92,27 +101,6 @@ fun ArtistDetailContent(
                 onBack = onBack
             )
 
-            DetailHeroHeader(
-                title = artistName,
-                subtitle = songCountText,
-                artwork = {
-                    Box(
-                        modifier = Modifier
-                            .size(100.dp)
-                            .clip(CircleShape)
-                            .background(AppAccentBg),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = artistName.take(1).uppercase(),
-                            color = AppAccentSoft,
-                            fontSize = 38.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-            )
-
             DetailSongList(
                 songs = songs,
                 currentSongId = currentSongId,
@@ -120,8 +108,50 @@ fun ArtistDetailContent(
                 favoriteSongIds = favoriteSongIds,
                 onSongSelected = onPlaySong,
                 onFavoriteToggle = onToggleFavorite,
+                headerContent = {
+                    DetailHeroHeader(
+                        title = artistName,
+                        subtitle = songCountText,
+                        artwork = {
+                            Box(
+                                modifier = Modifier
+                                    .size(100.dp)
+                                    .clip(CircleShape)
+                                    .background(AppAccentBg),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = artistName.take(1).uppercase(),
+                                    color = AppAccentSoft,
+                                    fontSize = 38.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    )
+                },
                 modifier = Modifier.weight(1f)
             )
         }
+    }
+}
+
+@Preview(showBackground = true, backgroundColor = 0xFF0A0A0F, widthDp = 390, heightDp = 844)
+@Composable
+private fun ArtistDetailContentPreview() {
+    PrismTheme {
+        ArtistDetailContent(
+            artistName = "Tame Impala",
+            songs = persistentListOf(
+                Song("1", "Let It Happen", "Tame Impala", "Currents", 3L, "", "", 467_000L, 0L),
+                Song("2", "Borderline", "Tame Impala", "The Slow Rush", 4L, "", "", 237_000L, 0L),
+            ),
+            currentSongId = "1",
+            isPlaying = false,
+            favoriteSongIds = persistentSetOf("2"),
+            onBack = {},
+            onPlaySong = {},
+            onToggleFavorite = {},
+        )
     }
 }

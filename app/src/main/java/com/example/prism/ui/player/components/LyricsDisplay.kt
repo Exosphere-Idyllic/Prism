@@ -32,6 +32,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -39,9 +41,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.prism.R
+import com.example.prism.domain.model.LyricsContent
 import com.example.prism.domain.model.LyricsLine
 import com.example.prism.domain.model.LyricsSource
 import com.example.prism.domain.model.SongLyrics
@@ -50,6 +54,11 @@ import com.example.prism.ui.theme.AppAccentSoft
 import com.example.prism.ui.theme.AppSurface2
 import com.example.prism.ui.theme.AppTextPrimary
 import com.example.prism.ui.theme.AppTextSecondary
+import com.example.prism.ui.theme.PrismTheme
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.flow.distinctUntilChanged
 
 @Composable
 fun LyricsDisplay(
@@ -61,7 +70,13 @@ fun LyricsDisplay(
     currentPositionProvider: (() -> Long)? = null,
 ) {
     val activeContent = songLyrics?.activeLyrics
-    val positionProvider = currentPositionProvider ?: { currentPositionMs }
+    val activeLines = remember(activeContent?.lines) {
+        activeContent?.lines?.toImmutableList() ?: persistentListOf()
+    }
+    val currentPosMs by rememberUpdatedState(currentPositionMs)
+    val positionProvider = remember(currentPositionProvider) {
+        currentPositionProvider ?: { currentPosMs }
+    }
 
     Box(
         modifier = modifier
@@ -76,18 +91,18 @@ fun LyricsDisplay(
                 onSelectSource = onSelectSource,
             )
 
-            if (activeContent == null || activeContent.lines.isEmpty()) {
+            if (activeContent == null || activeLines.isEmpty()) {
                 EmptyLyricsView(modifier = Modifier.weight(1f))
             } else if (activeContent.isSynced) {
                 SyncedLyricsView(
-                    lines = activeContent.lines,
+                    lines = activeLines,
                     currentPositionProvider = positionProvider,
                     onSeekTo = onSeekTo,
                     modifier = Modifier.weight(1f),
                 )
             } else {
                 UnsyncedLyricsView(
-                    lines = activeContent.lines,
+                    lines = activeLines,
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -169,15 +184,15 @@ private fun LyricsHeader(
 
 @Composable
 private fun SyncedLyricsView(
-    lines: List<LyricsLine>,
+    lines: ImmutableList<LyricsLine>,
     currentPositionProvider: () -> Long,
     onSeekTo: (Long) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val listState = rememberLazyListState()
 
-    // derivedStateOf wraps currentPositionProvider so recomposition of SyncedLyricsView
-    // only fires when the *active index* changes, not on every position tick.
+    // derivedStateOf wraps currentPositionProvider so recomposition only fires
+    // in the two SyncedLyricsLineItem cells whose active flag flips.
     val activeIndexState = remember(lines) {
         derivedStateOf {
             val pos = currentPositionProvider()
@@ -185,13 +200,19 @@ private fun SyncedLyricsView(
         }
     }
 
-    // Scroll to keep the active line visible — LaunchedEffect restarts only when index changes.
-    LaunchedEffect(activeIndexState.value) {
-        val idx = activeIndexState.value
-        if (idx >= 0) {
-            listState.animateScrollToItem((idx - 2).coerceAtLeast(0))
-        }
+    // Observe activeIndexState inside snapshotFlow so SyncedLyricsView itself
+    // does not recompose on every active-line transition.
+    LaunchedEffect(activeIndexState, listState) {
+        snapshotFlow { activeIndexState.value }
+            .distinctUntilChanged()
+            .collect { idx ->
+                if (idx >= 0) {
+                    listState.animateScrollToItem((idx - 2).coerceAtLeast(0))
+                }
+            }
     }
+
+    val activeIndexProvider = remember(activeIndexState) { { activeIndexState.value } }
 
     LazyColumn(
         state = listState,
@@ -208,7 +229,7 @@ private fun SyncedLyricsView(
             // state read — only the two items that flip active/inactive recompose on index change.
             SyncedLyricsLineItem(
                 line = line,
-                activeIndexProvider = { activeIndexState.value },
+                activeIndexProvider = activeIndexProvider,
                 myIndex = index,
                 onSeekTo = onSeekTo,
             )
@@ -253,7 +274,7 @@ private fun SyncedLyricsLineItem(
 
 @Composable
 private fun UnsyncedLyricsView(
-    lines: List<LyricsLine>,
+    lines: ImmutableList<LyricsLine>,
     modifier: Modifier = Modifier,
 ) {
     val listState = rememberLazyListState()
@@ -325,6 +346,31 @@ private fun EmptyLyricsView(
             fontSize = 13.sp,
             textAlign = TextAlign.Center,
             modifier = Modifier.padding(horizontal = 16.dp),
+        )
+    }
+}
+
+@Preview(showBackground = true, backgroundColor = 0xFF0A0A0F, widthDp = 340, heightDp = 360)
+@Composable
+private fun LyricsDisplayPreview() {
+    PrismTheme {
+        LyricsDisplay(
+            songLyrics = SongLyrics(
+                songId = "preview",
+                lrcLyrics = LyricsContent(
+                    source = LyricsSource.LRC_FILE,
+                    isSynced = true,
+                    lines = listOf(
+                        LyricsLine(0L, "It's always around me, all this noise"),
+                        LyricsLine(5_000L, "But not nearly as loud as the voice saying"),
+                        LyricsLine(10_000L, "Let it happen, let it happen"),
+                    ),
+                ),
+                selectedSource = LyricsSource.LRC_FILE,
+            ),
+            currentPositionMs = 6_000L,
+            onSelectSource = {},
+            onSeekTo = {},
         )
     }
 }

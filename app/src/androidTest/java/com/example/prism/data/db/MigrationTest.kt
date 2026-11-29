@@ -115,4 +115,43 @@ class MigrationTest {
             }
         assertEquals(1, count)
     }
+
+    @Test
+    fun migrate5To6_createsCompositeIndices() {
+        helper.createDatabase(TEST_DB, 5).apply {
+            execSQL("""
+                INSERT INTO songs (id, title, artist, album, albumId, mediaUri, artworkUri,
+                                   duration, dateModified, track, customArtworkUri, customLyricsUri)
+                VALUES ('1', 'Test Song', 'Test Artist', 'Test Album',
+                        1, '', '', 0, 0, 1, '', '')
+            """)
+            execSQL("""
+                INSERT INTO playlists (id, name, createdAt, updatedAt)
+                VALUES (1, 'Favorites', 0, 0)
+            """)
+            execSQL("""
+                INSERT INTO playlist_songs (playlistId, songId, position)
+                VALUES (1, '1', 0)
+            """)
+            close()
+        }
+
+        val db = helper.runMigrationsAndValidate(TEST_DB, 6, true, AppDatabase.MIGRATION_5_6)
+
+        db.query("SELECT * FROM songs WHERE albumId = 1 ORDER BY track ASC, title ASC").use { cursor ->
+            assertEquals(1, cursor.count)
+        }
+
+        db.query("SELECT * FROM songs WHERE artist = 'Test Artist' ORDER BY title ASC").use { cursor ->
+            assertEquals(1, cursor.count)
+        }
+
+        db.query("SELECT id FROM songs ORDER BY title ASC").use { cursor ->
+            assertEquals(1, cursor.count)
+        }
+
+        db.query("SELECT songId FROM playlist_songs WHERE playlistId = 1 ORDER BY position ASC").use { cursor ->
+            assertEquals(1, cursor.count)
+        }
+    }
 }

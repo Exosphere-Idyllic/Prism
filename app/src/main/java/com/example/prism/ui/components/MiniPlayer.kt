@@ -1,16 +1,10 @@
 package com.example.prism.ui.components
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -22,13 +16,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.ui.tooling.preview.Preview
 import com.example.prism.R
 import com.example.prism.data.entity.Song
 import com.example.prism.player.ProgressState
@@ -44,13 +38,16 @@ fun MiniPlayer(
     onOpenPlayer: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    // Collect the StateFlow as Compose state so the ProgressTracker's subscriptionCount
+    // goes above zero and it starts polling. Reading `.value` directly in `drawBehind`
+    // (without subscribing) caused subscriptionCount == 0 → no polling → frozen bar.
+    val progress by progressStateFlow.collectAsStateWithLifecycle()
     MiniPlayer(
         song = song,
         isPlaying = isPlaying,
         progressFraction = {
-            val current = progressStateFlow.value
-            if (current.duration > 0L) {
-                (current.currentPosition.toFloat() / current.duration.toFloat()).coerceIn(0f, 1f)
+            if (progress.duration > 0L) {
+                (progress.currentPosition.toFloat() / progress.duration.toFloat()).coerceIn(0f, 1f)
             } else 0f
         },
         onPlayPauseToggle = onPlayPauseToggle,
@@ -126,24 +123,13 @@ fun MiniPlayer(
                 Spacer(modifier = Modifier.width(8.dp))
 
                 // Play / Pause button with tactile ripple
-                val playBrush = remember {
-                    Brush.linearGradient(listOf(AppAccentSoft, AppAccent))
-                }
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(playBrush)
-                        .clickable(onClick = currentOnPlayPauseToggle),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        contentDescription = stringResource(R.string.cd_play_pause),
-                        tint = Color.White,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
+                GradientPlayPauseButton(
+                    isPlaying = isPlaying,
+                    contentDescription = stringResource(R.string.cd_play_pause),
+                    onClick = currentOnPlayPauseToggle,
+                    buttonSize = 40.dp,
+                    iconSize = 22.dp,
+                )
             }
         }
     }
@@ -154,7 +140,9 @@ fun MiniPlayerProgressBar(
     progressFraction: () -> Float,
     modifier: Modifier = Modifier,
 ) {
-    val gradientColors = remember { listOf(AppAccentSoft, AppAccent) }
+    val progressBrush = remember {
+        Brush.horizontalGradient(listOf(AppAccentSoft, AppAccent))
+    }
 
     Box(
         modifier = modifier
@@ -166,9 +154,34 @@ fun MiniPlayerProgressBar(
                 val fraction = progressFraction().coerceIn(0f, 1f)
                 // Filled portion
                 drawRect(
-                    brush = Brush.horizontalGradient(gradientColors),
+                    brush = progressBrush,
                     size = androidx.compose.ui.geometry.Size(size.width * fraction, size.height)
                 )
             }
     )
+}
+
+@Preview(showBackground = true, backgroundColor = 0xFF0A0A0F)
+@Composable
+private fun MiniPlayerPreview() {
+    PrismTheme {
+        MiniPlayer(
+            song = Song(
+                id = "preview_mini",
+                title = "Instant Crush",
+                artist = "Daft Punk feat. Julian Casablancas",
+                album = "Random Access Memories",
+                albumId = 2L,
+                mediaUri = "",
+                artworkUri = "",
+                duration = 337_000L,
+                dateModified = 0L,
+            ),
+            isPlaying = true,
+            progressFraction = { 0.42f },
+            onPlayPauseToggle = {},
+            onOpenPlayer = {},
+            modifier = Modifier.padding(16.dp),
+        )
+    }
 }

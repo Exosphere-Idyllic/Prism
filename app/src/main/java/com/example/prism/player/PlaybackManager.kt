@@ -9,19 +9,12 @@ import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionToken
-import coil3.SingletonImageLoader
-import coil3.request.CachePolicy
-import coil3.request.ImageRequest
-import coil3.request.allowHardware
 import com.example.prism.core.util.DispatcherProvider
 import com.example.prism.core.util.PlayTapProbe
-import com.example.prism.data.artwork.AlbumArtFetcher
-import com.example.prism.data.artwork.SongArtworkParams
 import com.example.prism.data.entity.Song
 import com.example.prism.data.preferences.PlaybackPreferences
 import com.example.prism.domain.repository.LibraryRepository
 import com.example.prism.domain.repository.ScannerRepository
-import com.example.prism.player.toMediaItems
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -31,6 +24,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import timber.log.Timber
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 data class PlaybackError(
@@ -114,10 +108,16 @@ class PlaybackManagerImpl(
     private var activePlaylist: List<Song> = emptyList()
 
     @Volatile
+    private var activePlaylistById: Map<String, Song> = emptyMap()
+
+    @Volatile
     private var activeWindowStart: Int = 0
 
     @Volatile
     private var cachedContextSongs: Map<String, Song>? = null
+
+    private val queueGeneration = AtomicLong(0L)
+    private var expandJob: Job? = null
 
     private val pendingPlay = AtomicReference<Pair<Song, List<Song>>?>(null)
 
@@ -201,6 +201,15 @@ class PlaybackManagerImpl(
             syncStateFromController(controller)
         }
 
+        // Pre-warm cachedLibraryIds in the background so the first tap-to-play
+        // resolveIds phase finds a cache hit (~5 ms) instead of doing a cold DB query (~109 ms).
+        if (cachedLibraryIds == null) {
+            scope.launch(dispatchers.io) {
+                val ids = repository.getAllSongIds()
+                if (cachedLibraryIds == null) cachedLibraryIds = ids
+            }
+        }
+
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 _isPlayingState.value = isPlaying
@@ -242,7 +251,7 @@ class PlaybackManagerImpl(
                     return
                 }
 
-                val song = activePlaylist.find { it.id == songId }
+                val song = activePlaylistById[songId]
                 if (song != null) {
                     updateCurrentSong(song, controller)
                 } else {
@@ -283,7 +292,7 @@ class PlaybackManagerImpl(
 
     private fun syncStateFromController(controller: MediaController) {
         val currentMediaId = controller.currentMediaItem?.mediaId
-        val song = activePlaylist.find { it.id == currentMediaId }
+        val song = activePlaylistById[currentMediaId]
         _currentSong.value = song
         _isPlayingState.value = controller.isPlaying
         progressTracker.syncFromController(controller)
@@ -295,13 +304,10 @@ class PlaybackManagerImpl(
                     withContext(dispatchers.main) {
                         if (mediaController?.currentMediaItem?.mediaId == currentMediaId) {
                             _currentSong.value = dbSong
-                            warmUpArtworkCache(dbSong)
                         }
                     }
                 }
             }
-        } else if (song != null) {
-            warmUpArtworkCache(song)
         }
     }
 
@@ -313,25 +319,6 @@ class PlaybackManagerImpl(
             else -> 0L
         }
         progressTracker.onDurationChanged(resolvedDuration)
-        if (song != null) {
-            warmUpArtworkCache(song)
-        }
-    }
-
-    private fun warmUpArtworkCache(song: Song) {
-        // Un solo request: SongArtworkParams resuelve toda la cascada de fallback
-        // (custom -> sistema thumbnail -> embedded -> album URI) sin necesidad de
-        // un segundo request por URI directa.
-        // allowHardware(false): obligatorio para bitmaps de notificación.
-        val imageLoader = SingletonImageLoader.get(app)
-        val request = ImageRequest.Builder(app)
-            .data(SongArtworkParams(song = song, size = AlbumArtFetcher.MASTER_ARTWORK_SIZE))
-            .size(AlbumArtFetcher.MASTER_ARTWORK_SIZE)
-            .allowHardware(false)
-            .memoryCachePolicy(CachePolicy.ENABLED)
-            .diskCachePolicy(CachePolicy.ENABLED)
-            .build()
-        imageLoader.enqueue(request)
     }
 
     private suspend fun resolveSongs(ids: List<String>): List<Song> {
@@ -359,56 +346,65 @@ class PlaybackManagerImpl(
             return
         }
         playJob?.cancel()
+        expandJob?.cancel()
+        queueGeneration.incrementAndGet()
         PlayTapProbe.onPlayStart(hasPlaylist = playlistSongs.isNotEmpty())
 
         playJob = scope.launch(dispatchers.main) {
-            val originalIds: List<String> = withContext(dispatchers.io) {
-                if (playlistSongs.isNotEmpty()) {
+            val isShuffle = _shuffleModeState.value
+
+            // Single background hop for ID resolution, shuffle, window slicing, song lookup,
+            // and MediaItem construction — eliminates 3 intermediate Main <-> IO/Default bounces.
+            val (windowSongs, windowStart, mediaItems) = withContext(dispatchers.io) {
+                val originalIds: List<String> = if (playlistSongs.isNotEmpty()) {
                     cachedContextSongs = playlistSongs.associateBy { it.id }
                     val ids = playlistSongs.map { it.id }
-                    if (!ids.contains(song.id)) listOf(song.id) + ids else ids
+                    if (ids.any { it == song.id }) ids else listOf(song.id) + ids
                 } else {
                     cachedContextSongs = null
                     val ids = cachedLibraryIds ?: repository.getAllSongIds().also { cachedLibraryIds = it }
-                    if (!ids.contains(song.id)) listOf(song.id) + ids else ids
+                    if (ids.any { it == song.id }) ids else listOf(song.id) + ids
                 }
+                PlayTapProbe.onPhase("resolveIds")
+                originalQueueIds = originalIds
+
+                val activeQueue = if (isShuffle) {
+                    val remaining = ArrayList<String>(originalIds.size)
+                    for (id in originalIds) {
+                        if (id != song.id) remaining.add(id)
+                    }
+                    remaining.shuffle()
+                    val shuffled = ArrayList<String>(remaining.size + 1).apply {
+                        add(song.id)
+                        addAll(remaining)
+                    }
+                    shuffledQueueIds = shuffled
+                    shuffled
+                } else {
+                    shuffledQueueIds = emptyList()
+                    originalIds
+                }
+
+                val rawIndex = activeQueue.indexOf(song.id).coerceAtLeast(0)
+                val windowSize = INITIAL_WINDOW.coerceAtMost(activeQueue.size)
+                val halfWindow = windowSize / 2
+                val start = (rawIndex - halfWindow).coerceIn(0, (activeQueue.size - windowSize).coerceAtLeast(0))
+                val end = (start + windowSize).coerceAtMost(activeQueue.size)
+
+                val windowIds = activeQueue.subList(start, end)
+                val songs = resolveSongs(windowIds)
+                PlayTapProbe.onPhase("resolveSongs")
+
+                val items = songs.toMediaItems()
+                PlayTapProbe.onPhase("toMediaItems")
+                Triple(songs, start, items)
             }
-            PlayTapProbe.onPhase("resolveIds")
-            originalQueueIds = originalIds
 
-            val isShuffle = _shuffleModeState.value
-            val activeQueue = if (isShuffle) {
-                val remaining = (originalIds - song.id).shuffled()
-                val shuffled = listOf(song.id) + remaining
-                shuffledQueueIds = shuffled
-                shuffled
-            } else {
-                shuffledQueueIds = emptyList()
-                originalIds
-            }
-
-            // Windowing to avoid IPC bottlenecks: center around selected song
-            val rawIndex = activeQueue.indexOf(song.id).coerceAtLeast(0)
-            val windowSize = INITIAL_WINDOW.coerceAtMost(activeQueue.size)
-            val halfWindow = windowSize / 2
-            val windowStart = (rawIndex - halfWindow).coerceIn(0, (activeQueue.size - windowSize).coerceAtLeast(0))
-            val windowEnd = (windowStart + windowSize).coerceAtMost(activeQueue.size)
-
-            val windowIds = activeQueue.subList(windowStart, windowEnd)
             activeWindowStart = windowStart
-
-            val windowSongs = withContext(dispatchers.io) {
-                resolveSongs(windowIds)
-            }
-            PlayTapProbe.onPhase("resolveSongs")
             activePlaylist = windowSongs
+            activePlaylistById = windowSongs.associateBy { it.id }
 
             val startIndex = windowSongs.indexOfFirst { it.id == song.id }.coerceAtLeast(0)
-
-            val mediaItems: List<MediaItem> = withContext(dispatchers.default) {
-                windowSongs.toMediaItems()
-            }
-            PlayTapProbe.onPhase("toMediaItems")
 
             try {
                 _playbackError.value = null
@@ -433,18 +429,21 @@ class PlaybackManagerImpl(
         val newEnd = (currentEnd + INITIAL_WINDOW).coerceAtMost(activeQueue.size)
         if (newEnd <= currentEnd) return
 
-        val idsToAdd = activeQueue.subList(currentEnd, newEnd)
+        val idsToAdd = activeQueue.subList(currentEnd, newEnd).toList()
+        val expectedGen = queueGeneration.get()
+        expandJob?.cancel()
 
-        scope.launch(dispatchers.default) {
-            val songsToAdd = withContext(dispatchers.io) {
-                resolveSongs(idsToAdd)
-            }
+        expandJob = scope.launch(dispatchers.io) {
+            val songsToAdd = resolveSongs(idsToAdd)
             val newItems = songsToAdd.toMediaItems()
 
             withContext(dispatchers.main) {
+                if (queueGeneration.get() != expectedGen) return@withContext
                 try {
                     controller.addMediaItems(newItems)
-                    activePlaylist = activePlaylist + songsToAdd
+                    val updatedPlaylist = activePlaylist + songsToAdd
+                    activePlaylist = updatedPlaylist
+                    activePlaylistById = updatedPlaylist.associateBy { it.id }
                     Timber.d("Expanded queue by %d items (total in active window: %d)", newItems.size, activePlaylist.size)
 
                     // Bounded window pruning: avoid unbounded growth of active window in memory and IPC
@@ -453,7 +452,9 @@ class PlaybackManagerImpl(
                         val pruneCount = currentIndex - KEEP_PREVIOUS_COUNT
                         if (pruneCount > 0 && pruneCount < activePlaylist.size) {
                             controller.removeMediaItems(0, pruneCount)
-                            activePlaylist = activePlaylist.drop(pruneCount)
+                            val pruned = activePlaylist.drop(pruneCount)
+                            activePlaylist = pruned
+                            activePlaylistById = pruned.associateBy { it.id }
                             activeWindowStart += pruneCount
                             Timber.d(
                                 "Pruned %d played items from window (new active size: %d, windowStart: %d)",
@@ -482,37 +483,44 @@ class PlaybackManagerImpl(
         if (originalQueueIds.isEmpty()) return
 
         playJob?.cancel()
+        expandJob?.cancel()
+        queueGeneration.incrementAndGet()
         playJob = scope.launch(dispatchers.main) {
-            val activeQueue = if (newShuffle) {
-                val remaining = (originalQueueIds - currentSong.id).shuffled()
-                val shuffled = listOf(currentSong.id) + remaining
-                shuffledQueueIds = shuffled
-                shuffled
-            } else {
-                shuffledQueueIds = emptyList()
-                originalQueueIds
+            val (windowSongs, windowStart, mediaItems) = withContext(dispatchers.io) {
+                val activeQueue = if (newShuffle) {
+                    val remaining = ArrayList<String>(originalQueueIds.size)
+                    for (id in originalQueueIds) {
+                        if (id != currentSong.id) remaining.add(id)
+                    }
+                    remaining.shuffle()
+                    val shuffled = ArrayList<String>(remaining.size + 1).apply {
+                        add(currentSong.id)
+                        addAll(remaining)
+                    }
+                    shuffledQueueIds = shuffled
+                    shuffled
+                } else {
+                    shuffledQueueIds = emptyList()
+                    originalQueueIds
+                }
+
+                val rawIndex = activeQueue.indexOf(currentSong.id).coerceAtLeast(0)
+                val windowSize = INITIAL_WINDOW.coerceAtMost(activeQueue.size)
+                val halfWindow = windowSize / 2
+                val start = (rawIndex - halfWindow).coerceIn(0, (activeQueue.size - windowSize).coerceAtLeast(0))
+                val end = (start + windowSize).coerceAtMost(activeQueue.size)
+
+                val windowIds = activeQueue.subList(start, end)
+                val songs = resolveSongs(windowIds)
+                Triple(songs, start, songs.toMediaItems())
             }
 
-            val rawIndex = activeQueue.indexOf(currentSong.id).coerceAtLeast(0)
-            val windowSize = INITIAL_WINDOW.coerceAtMost(activeQueue.size)
-            val halfWindow = windowSize / 2
-            val windowStart = (rawIndex - halfWindow).coerceIn(0, (activeQueue.size - windowSize).coerceAtLeast(0))
-            val windowEnd = (windowStart + windowSize).coerceAtMost(activeQueue.size)
-
-            val windowIds = activeQueue.subList(windowStart, windowEnd)
             activeWindowStart = windowStart
-
-            val windowSongs = withContext(dispatchers.io) {
-                resolveSongs(windowIds)
-            }
             activePlaylist = windowSongs
+            activePlaylistById = windowSongs.associateBy { it.id }
 
             val startIndex = windowSongs.indexOfFirst { it.id == currentSong.id }.coerceAtLeast(0)
             val currentPos = controller.currentPosition.coerceAtLeast(0L)
-
-            val mediaItems = withContext(dispatchers.default) {
-                windowSongs.toMediaItems()
-            }
 
             try {
                 controller.setMediaItems(mediaItems, startIndex, currentPos)
@@ -576,5 +584,6 @@ class PlaybackManagerImpl(
         controllerFuture = null
         progressTracker.release()
         playJob?.cancel()
+        expandJob?.cancel()
     }
 }

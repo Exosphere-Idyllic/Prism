@@ -10,6 +10,8 @@ import com.example.prism.domain.model.equalizer.EqualizerMode
 import com.example.prism.domain.model.equalizer.EqualizerPresets
 import com.example.prism.domain.repository.EqualizerRepository
 import com.example.prism.player.effects.EqualizerController
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -36,6 +38,8 @@ class EqualizerViewModel(
     val uiState: StateFlow<EqualizerUiState> = _uiState.asStateFlow()
 
     private var debounceJob: Job? = null
+    @Volatile private var preampDirty = false
+    @Volatile private var bandsDirty = false
 
     init {
         viewModelScope.launch(dispatchers.main) {
@@ -46,7 +50,7 @@ class EqualizerViewModel(
                         mode = config.mode,
                         preampDb = config.preampDb,
                         selectedPreset = config.selectedPreset,
-                        bands = config.bands,
+                        bands = config.bands.toImmutableList(),
                         limiterEnabled = config.limiterEnabled,
                         selectedBandId = current.selectedBandId ?: config.bands.firstOrNull()?.id,
                     )
@@ -82,56 +86,46 @@ class EqualizerViewModel(
     fun setPreamp(preampDb: Float) {
         val clamped = preampDb.coerceIn(-12f, 12f)
         _uiState.update { it.copy(preampDb = clamped) }
+        preampDirty = true
         scheduleDebouncedSync()
     }
 
     /** Ajusta la ganancia de una banda en dB (con debouncing de 100 ms). */
     fun setBandGain(bandId: Int, gainDb: Float) {
         val clamped = gainDb.coerceIn(-12f, 12f)
-        _uiState.update { current ->
-            val updatedBands = current.bands.map { band ->
-                if (band.id == bandId) band.copy(gainDb = clamped) else band
-            }
-            current.copy(
-                bands = updatedBands,
-                selectedPreset = null // Manual adjustment clears the active preset name
-            )
+        updateBands(clearPreset = true) { band ->
+            if (band.id == bandId) band.copy(gainDb = clamped) else band
         }
+        bandsDirty = true
         scheduleDebouncedSync()
     }
 
     /** Ajusta la frecuencia central o de corte de una banda (con debouncing de 100 ms). */
     fun setBandFrequency(bandId: Int, freqHz: Float) {
         val clamped = freqHz.coerceIn(20f, 20_000f)
-        _uiState.update { current ->
-            val updatedBands = current.bands.map { band ->
-                if (band.id == bandId) band.copy(frequencyHz = clamped) else band
-            }
-            current.copy(bands = updatedBands, selectedPreset = null)
+        updateBands(clearPreset = true) { band ->
+            if (band.id == bandId) band.copy(frequencyHz = clamped) else band
         }
+        bandsDirty = true
         scheduleDebouncedSync()
     }
 
     /** Ajusta el factor de calidad Q de una banda (con debouncing de 100 ms). */
     fun setBandQ(bandId: Int, q: Float) {
         val clamped = q.coerceIn(0.1f, 10f)
-        _uiState.update { current ->
-            val updatedBands = current.bands.map { band ->
-                if (band.id == bandId) band.copy(q = clamped) else band
-            }
-            current.copy(bands = updatedBands, selectedPreset = null)
+        updateBands(clearPreset = true) { band ->
+            if (band.id == bandId) band.copy(q = clamped) else band
         }
+        bandsDirty = true
         scheduleDebouncedSync()
     }
 
     /** Cambia la topología de filtro biquad de una banda (con debouncing de 100 ms). */
     fun setBandFilterType(bandId: Int, type: com.example.prism.domain.model.equalizer.EqFilterType) {
-        _uiState.update { current ->
-            val updatedBands = current.bands.map { band ->
-                if (band.id == bandId) band.copy(type = type) else band
-            }
-            current.copy(bands = updatedBands, selectedPreset = null)
+        updateBands(clearPreset = true) { band ->
+            if (band.id == bandId) band.copy(type = type) else band
         }
+        bandsDirty = true
         scheduleDebouncedSync()
     }
 
@@ -139,12 +133,10 @@ class EqualizerViewModel(
     fun updateBandParametric(bandId: Int, freqHz: Float, gainDb: Float) {
         val clampedFreq = freqHz.coerceIn(20f, 20_000f)
         val clampedGain = gainDb.coerceIn(-12f, 12f)
-        _uiState.update { current ->
-            val updatedBands = current.bands.map { band ->
-                if (band.id == bandId) band.copy(frequencyHz = clampedFreq, gainDb = clampedGain) else band
-            }
-            current.copy(bands = updatedBands, selectedPreset = null)
+        updateBands(clearPreset = true) { band ->
+            if (band.id == bandId) band.copy(frequencyHz = clampedFreq, gainDb = clampedGain) else band
         }
+        bandsDirty = true
         scheduleDebouncedSync()
     }
 
@@ -154,7 +146,7 @@ class EqualizerViewModel(
         _uiState.update { current ->
             val updatedBands = current.bands.mapIndexed { index, band ->
                 if (index < gains.size) band.copy(gainDb = gains[index]) else band
-            }
+            }.toImmutableList()
             current.copy(
                 selectedPreset = presetName,
                 bands = updatedBands
@@ -162,6 +154,19 @@ class EqualizerViewModel(
         }
         viewModelScope.launch(dispatchers.io) {
             controller.applyPreset(presetName)
+        }
+    }
+
+    private inline fun updateBands(
+        clearPreset: Boolean,
+        crossinline transform: (EqBand) -> EqBand,
+    ) {
+        _uiState.update { current ->
+            val updatedBands: ImmutableList<EqBand> = current.bands.map(transform).toImmutableList()
+            current.copy(
+                bands = updatedBands,
+                selectedPreset = if (clearPreset) null else current.selectedPreset,
+            )
         }
     }
 
@@ -176,6 +181,9 @@ class EqualizerViewModel(
 
     /** Restablece todas las bandas y el preamp a los valores por defecto. */
     fun reset() {
+        debounceJob?.cancel()
+        preampDirty = false
+        bandsDirty = false
         viewModelScope.launch(dispatchers.io) {
             controller.reset()
         }
@@ -185,9 +193,16 @@ class EqualizerViewModel(
         debounceJob?.cancel()
         debounceJob = viewModelScope.launch(dispatchers.io) {
             delay(100L)
+            val syncPreamp = preampDirty
+            val syncBands = bandsDirty
+            preampDirty = false
+            bandsDirty = false
             val currentState = _uiState.value
-            controller.setPreamp(currentState.preampDb)
-            controller.setBands(currentState.bands)
+            when {
+                syncPreamp && syncBands -> controller.setPreampAndBands(currentState.preampDb, currentState.bands)
+                syncPreamp -> controller.setPreamp(currentState.preampDb)
+                syncBands -> controller.setBands(currentState.bands)
+            }
         }
     }
 

@@ -17,6 +17,9 @@ interface AlbumDao {
     """)
     fun searchAlbumsFts(query: String): Flow<List<Album>>
 
+    @Query("SELECT customCoverUri FROM albums WHERE id = :id")
+    suspend fun getCustomCoverUri(id: Long): String?
+
     @Query("UPDATE albums SET customCoverUri = :customCoverUri WHERE id = :id")
     suspend fun updateCustomCoverUri(id: Long, customCoverUri: String)
 

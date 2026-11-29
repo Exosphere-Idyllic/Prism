@@ -22,6 +22,12 @@ android {
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
+        create("benchmark") {
+            initWith(getByName("release"))
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += listOf("release")
+            isDebuggable = false
+        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -143,6 +149,9 @@ dependencies {
   // Logging
   implementation(libs.timber)
   debugImplementation(libs.leakcanary.android)
+
+  // Baseline Profile & Macrobenchmark support
+  implementation(libs.androidx.profileinstaller)
 
   // Testing extensions
   testImplementation(libs.turbine)
