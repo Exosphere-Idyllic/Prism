@@ -68,7 +68,9 @@ object LrcParser {
                     else -> fractionStr.take(3).toLong()
                 }
 
-                val totalMs = (minutes * 60_000L) + (seconds * 1_000L) + millis + offsetMs
+                // Per LRC spec, a positive offset shifts lyrics earlier in the track
+                // (they appear sooner), so subtract it from the timestamp.
+                val totalMs = (minutes * 60_000L) + (seconds * 1_000L) + millis - offsetMs
                 lineTimestamps.add(totalMs.coerceAtLeast(0L))
                 lastEnd = matcher.end()
             }

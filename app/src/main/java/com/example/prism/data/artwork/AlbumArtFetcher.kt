@@ -3,7 +3,6 @@ package com.example.prism.data.artwork
 import android.content.ContentUris
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
@@ -22,6 +21,8 @@ import coil3.fetch.ImageFetchResult
 import coil3.fetch.SourceFetchResult
 import coil3.request.Options
 import coil3.size.pxOrElse
+import com.example.prism.BuildConfig
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.Collections
 import java.util.LinkedHashMap
@@ -36,41 +37,26 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okio.Buffer
 import okio.FileSystem
-import okio.buffer
+import timber.log.Timber
 
-/**
- * High-performance Coil [Fetcher] that loads artwork using a multi-strategy fallback approach
- * backed explicitly by Coil 3's [DiskCache].
- *
- * ## Fetch & Cache Strategy:
- *  - High-res sources (custom URIs, embedded ID3 art, and >= 512px thumbnails) are persisted
- *    under the canonical [Options.diskCacheKey] (`masterKey`) and served as [SourceFetchResult].
- *  - Small list thumbnails (`requestedSize < MASTER_ARTWORK_SIZE`) loaded via `loadThumbnail`
- *    are persisted under `${masterKey}_t${targetSize}` and always returned with `isSampled = true`
- *    so larger targets (e.g. `PlayerScreen` 512px) never upscale a 160px cached thumbnail.
- */
 class AlbumArtFetcher(
     private val albumId: Long,
     private val artworkUri: String,
     private val customArtworkUri: String,
     private val mediaUri: String?,
     private val context: Context,
-    private val requestedSize: Int,
     private val dateModified: Long = 0L,
     private val options: Options? = null,
     private val diskCache: DiskCache? = null,
+    private val representativeMediaUri: String? = null,
 ) : Fetcher {
 
     companion object {
-        /** Standard master resolution for cached thumbnails. */
         const val MASTER_ARTWORK_SIZE = 512
+        private const val MAX_ARTWORK_BYTES = 20L * 1024 * 1024
 
         private data class NegativeEntry(val timestampMs: Long)
 
-        /**
-         * Thread-safe LRU negative cache.
-         * Eviction: access-order LRU with a cap of 2000 entries (~80 KB RAM) and 5-min TTL.
-         */
         private val noArtworkCache: MutableMap<String, NegativeEntry> =
             Collections.synchronizedMap(
                 object : LinkedHashMap<String, NegativeEntry>(512, 0.75f, true) {
@@ -80,10 +66,6 @@ class AlbumArtFetcher(
                 }
             )
 
-        /**
-         * Thread-safe LRU cache: albumId -> representative song MediaStore URI (or Uri.EMPTY if none).
-         * Avoids repeated ContentResolver IPC calls per album cell during fast scroll.
-         */
         private val albumSongUriCache: MutableMap<Long, Uri> =
             Collections.synchronizedMap(
                 object : LinkedHashMap<Long, Uri>(128, 0.75f, true) {
@@ -108,9 +90,6 @@ class AlbumArtFetcher(
             noArtworkCache[key] = NegativeEntry(now)
         }
 
-        /**
-         * Builds the negative-cache key for a given artwork request.
-         */
         fun negativeCacheKey(
             albumId: Long,
             artworkUri: String,
@@ -124,16 +103,10 @@ class AlbumArtFetcher(
             else "album_${albumId}_${artworkUri.hashCode()}$customHash"
         }
 
-        /**
-         * Clears the in-memory negative cache, e.g. after a MediaStore rescan or artwork update.
-         */
         fun clearNegativeCache() {
             noArtworkCache.clear()
         }
 
-        /**
-         * Clears negative cache entries for a specific song or album when modified.
-         */
         fun clearNegativeCacheFor(albumId: Long, mediaUri: String?) {
             if (!mediaUri.isNullOrEmpty()) {
                 val prefix = "song_${albumId}_${mediaUri.hashCode()}"
@@ -155,51 +128,49 @@ class AlbumArtFetcher(
                 .build()
         }
 
-        /** Limits concurrent [MediaMetadataRetriever] native allocations during fast scroll. */
         private val retrieverSemaphore = Semaphore(3)
-
-        /** Limits concurrent MediaStore IPC thumbnail/cursor calls during fast scroll. */
-        private val mediaStoreSemaphore = Semaphore(3)
-
-        private fun resolveFactorySize(dataSize: Int, options: Options): Int {
-            if (dataSize != MASTER_ARTWORK_SIZE && dataSize > 0) return dataSize.coerceIn(128, MASTER_ARTWORK_SIZE)
-            val optionDim = maxOf(options.size.width.pxOrElse { 0 }, options.size.height.pxOrElse { 0 })
-            return if (optionDim > 0) optionDim.coerceIn(128, MASTER_ARTWORK_SIZE) else MASTER_ARTWORK_SIZE
-        }
+        private val mediaStoreSemaphore = Semaphore(8)
     }
 
-    private val targetSize: Int
-        get() = if (requestedSize > 0) requestedSize.coerceIn(128, MASTER_ARTWORK_SIZE) else MASTER_ARTWORK_SIZE
+    private fun resolveTargetSize(): Pair<Int, Int> {
+        val requestedSize = options?.size
+        val w = requestedSize?.width?.pxOrElse { MASTER_ARTWORK_SIZE }
+            ?.coerceIn(64, MASTER_ARTWORK_SIZE) ?: MASTER_ARTWORK_SIZE
+        val h = requestedSize?.height?.pxOrElse { MASTER_ARTWORK_SIZE }
+            ?.coerceIn(64, MASTER_ARTWORK_SIZE) ?: MASTER_ARTWORK_SIZE
+        return w to h
+    }
 
-    // Note: Uses Dispatchers.IO directly instead of DispatcherProvider because Coil Fetcher
-    // instances are created by Coil's Factory system without access to the DI container.
+    private fun resolveDiskCacheKey(): String {
+        options?.diskCacheKey?.takeIf { it.isNotEmpty() }?.let { return it }
+        val (targetW, targetH) = resolveTargetSize()
+        val mediaHash = mediaUri?.hashCode() ?: 0
+        val artHash = artworkUri.hashCode()
+        val customHash = customArtworkUri.hashCode()
+        return "art_${albumId}_${mediaHash}_${artHash}_${customHash}_${dateModified}_${targetW}x${targetH}"
+    }
+
     override suspend fun fetch(): FetchResult? = withContext(Dispatchers.IO) {
-        ArtworkProbe.onTotalFetch()
-        ArtworkProbe.maybeReport()
+        if (BuildConfig.DEBUG) {
+            ArtworkProbe.onTotalFetch()
+            ArtworkProbe.maybeReport()
+        }
 
         val negativeKey = negativeCacheKey(albumId, artworkUri, customArtworkUri, mediaUri, dateModified)
 
-        // Fast path 1: in-memory negative cache
         if (hasRecentNegative(negativeKey)) {
-            ArtworkProbe.onNegativeHit()
+            if (BuildConfig.DEBUG) ArtworkProbe.onNegativeHit()
             return@withContext null
         }
-        ArtworkProbe.onNegativeMiss()
+        if (BuildConfig.DEBUG) ArtworkProbe.onNegativeMiss()
 
-        // Fast path 2: explicit Coil DiskCache lookup before hitting MediaStore / MMR / Network
-        val masterKey = options?.diskCacheKey
-        val canReadDisk = options?.diskCachePolicy?.readEnabled == true
         val cache = diskCache
-        if (canReadDisk && cache != null && !masterKey.isNullOrEmpty()) {
-            openMasterSnapshotResult(cache, masterKey)?.let {
-                ArtworkProbe.onDiskCacheHit()
+        val diskKey = resolveDiskCacheKey()
+        val canReadDisk = options?.diskCachePolicy?.readEnabled != false
+        if (canReadDisk && cache != null && diskKey.isNotEmpty()) {
+            openMasterSnapshotResult(cache, diskKey)?.let {
+                if (BuildConfig.DEBUG) ArtworkProbe.onDiskCacheHit()
                 return@withContext it
-            }
-            if (targetSize < MASTER_ARTWORK_SIZE) {
-                openThumbSnapshotResult(cache, "${masterKey}_t$targetSize")?.let {
-                    ArtworkProbe.onDiskCacheHit()
-                    return@withContext it
-                }
             }
         }
 
@@ -214,37 +185,28 @@ class AlbumArtFetcher(
 
         if (result == null && coroutineContext.isActive && !signal.isCanceled) {
             recordNegative(negativeKey)
-            ArtworkProbe.onNullFetch()
+            if (BuildConfig.DEBUG) ArtworkProbe.onNullFetch()
         }
 
         result
     }
 
-    // ── Song artwork ─────────────────────────────────────────────────────────
-
     private suspend fun fetchSongArtwork(signal: CancellationSignal): FetchResult? {
-        // Strategy 1: Custom user-selected artwork URI (highest priority)
         if (customArtworkUri.isNotEmpty()) {
             fetchFromCustomUri(customArtworkUri)?.let { return it }
         }
 
-        // Strategy 2: System thumbnail by song MediaStore URI (API 29+)
         if ((Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) && !mediaUri.isNullOrEmpty()) {
-            fetchSystemThumbnailResult(mediaUri.toUri(), signal)?.let {
-                ArtworkProbe.onSystemThumb()
-                return it
-            }
+            fetchSystemThumbnailResult(mediaUri.toUri(), signal)?.let { return it }
         }
 
-        // Strategy 3: Embedded ID3 artwork via MediaMetadataRetriever
         if (!mediaUri.isNullOrEmpty()) {
             extractEmbeddedArtwork(mediaUri)?.let {
-                ArtworkProbe.onEmbedded()
+                if (BuildConfig.DEBUG) ArtworkProbe.onEmbedded()
                 return it
             }
         }
 
-        // Strategy 4: Fallback on legacy Android (< API 29)
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q && artworkUri.isNotEmpty()) {
             fetchFromCustomUri(artworkUri)?.let { return it }
         }
@@ -252,20 +214,15 @@ class AlbumArtFetcher(
         return null
     }
 
-    // ── Album artwork ────────────────────────────────────────────────────────
-
     private suspend fun fetchAlbumArtwork(signal: CancellationSignal): FetchResult? {
-        // Strategy 1: Custom user-selected cover URI
         if (customArtworkUri.isNotEmpty()) {
             fetchFromCustomUri(customArtworkUri)?.let { return it }
         }
 
-        // Strategy 2: Look up a song from this album and extract its artwork
         if (albumId > 0) {
             fetchAlbumSongArtwork(albumId, signal)?.let { return it }
         }
 
-        // Strategy 3: Fallback on legacy Android (< API 29)
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q && artworkUri.isNotEmpty()) {
             fetchFromCustomUri(artworkUri)?.let { return it }
         }
@@ -274,17 +231,18 @@ class AlbumArtFetcher(
     }
 
     private suspend fun fetchAlbumSongArtwork(albumId: Long, signal: CancellationSignal): FetchResult? {
-        val songUri = querySongUriForAlbum(albumId) ?: return null
+        val songUri = if (!representativeMediaUri.isNullOrEmpty()) {
+            representativeMediaUri.toUri()
+        } else {
+            querySongUriForAlbum(albumId) ?: return null
+        }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            fetchSystemThumbnailResult(songUri, signal)?.let {
-                ArtworkProbe.onSystemThumb()
-                return it
-            }
+            fetchSystemThumbnailResult(songUri, signal)?.let { return it }
         }
 
         return extractEmbeddedArtwork(songUri.toString())?.also {
-            ArtworkProbe.onEmbedded()
+            if (BuildConfig.DEBUG) ArtworkProbe.onEmbedded()
         }
     }
 
@@ -293,7 +251,6 @@ class AlbumArtFetcher(
             return if (cached == Uri.EMPTY) null else cached
         }
         return mediaStoreSemaphore.withPermit {
-            // Re-check inside permit in case another coroutine already resolved this albumId.
             albumSongUriCache[albumId]?.let { cached ->
                 return@withPermit if (cached == Uri.EMPTY) null else cached
             }
@@ -319,32 +276,51 @@ class AlbumArtFetcher(
 
     private suspend fun fetchSystemThumbnailResult(uri: Uri, signal: CancellationSignal): FetchResult? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
-        val dim = targetSize
+
+        val (targetWidth, targetHeight) = resolveTargetSize()
+
         val rawBitmap = mediaStoreSemaphore.withPermit {
             try {
-                context.contentResolver.loadThumbnail(uri, Size(dim, dim), signal)
-            } catch (_: Exception) {
+                context.contentResolver.loadThumbnail(uri, Size(targetWidth, targetHeight), signal)
+            } catch (e: Exception) {
+                Timber.tag("AlbumArtFetcher").w(e, "loadThumbnail failed for %s", uri)
                 null
             }
         } ?: return null
 
-        val squared = cropToSquare(rawBitmap)
-        if (squared !== rawBitmap) {
-            rawBitmap.recycle()
-        }
+        if (BuildConfig.DEBUG) ArtworkProbe.onSystemThumb()
 
-        val isDownsampled = dim < MASTER_ARTWORK_SIZE
-        val masterKey = options?.diskCacheKey
         val cache = diskCache
-        val canWrite = options?.diskCachePolicy?.writeEnabled == true
-        if (!masterKey.isNullOrEmpty() && cache != null && canWrite) {
-            val writeKey = if (isDownsampled) "${masterKey}_t$dim" else masterKey
-            writeBitmapToDiskCache(cache, writeKey, squared)
+        val diskKey = resolveDiskCacheKey()
+        val canWrite = options?.diskCachePolicy?.writeEnabled != false
+        if (cache != null && canWrite && diskKey.isNotEmpty()) {
+            val (format, mimeType) = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                Bitmap.CompressFormat.WEBP_LOSSY to "image/webp"
+            } else {
+                @Suppress("DEPRECATION")
+                Bitmap.CompressFormat.JPEG to "image/jpeg"
+            }
+            val baos = ByteArrayOutputStream()
+            rawBitmap.compress(format, 80, baos)
+
+            writeBytesToDiskCache(cache, diskKey, baos.toByteArray())?.let { snapshot ->
+                rawBitmap.recycle()
+                return SourceFetchResult(
+                    source = ImageSource(
+                        file = snapshot.data,
+                        fileSystem = cache.fileSystem,
+                        diskCacheKey = diskKey,
+                        closeable = snapshot,
+                    ),
+                    mimeType = mimeType,
+                    dataSource = DataSource.DISK,
+                )
+            }
         }
 
         return ImageFetchResult(
-            image = squared.asImage(),
-            isSampled = isDownsampled,
+            image = rawBitmap.asImage(),
+            isSampled = true,
             dataSource = DataSource.DISK,
         )
     }
@@ -357,13 +333,15 @@ class AlbumArtFetcher(
                 scheme == "http" || scheme == "https" -> fetchNetworkBitmap(uri)
                 scheme == "file" || scheme.isNullOrEmpty() -> {
                     val file = File(parsedUri.path ?: uri)
-                    if (!file.exists()) null
-                    else cacheAndReturnBytes(file.readBytes(), DataSource.DISK)?.also { ArtworkProbe.onCustomUri() }
+                    if (!file.exists() || file.length() > MAX_ARTWORK_BYTES) null
+                    else cacheAndReturnBytes(file.readBytes(), DataSource.DISK)
+                        ?.also { if (BuildConfig.DEBUG) ArtworkProbe.onCustomUri() }
                 }
                 else -> {
                     context.contentResolver.openInputStream(parsedUri)?.use { stream ->
-                        cacheAndReturnBytes(stream.readBytes(), DataSource.DISK)
-                    }?.also { ArtworkProbe.onCustomUri() }
+                        val bytes = readStreamBounded(stream, MAX_ARTWORK_BYTES) ?: return@use null
+                        cacheAndReturnBytes(bytes, DataSource.DISK)
+                    }?.also { if (BuildConfig.DEBUG) ArtworkProbe.onCustomUri() }
                 }
             }
         } catch (_: Exception) {
@@ -377,14 +355,29 @@ class AlbumArtFetcher(
             okHttpClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return null
                 val body = response.body
+                if (body.contentLength() > MAX_ARTWORK_BYTES) return null
                 val mimeType = body.contentType()?.toString()
-                val bytes = body.bytes()
-                ArtworkProbe.onNetwork()
+                val bytes = readStreamBounded(body.byteStream(), MAX_ARTWORK_BYTES) ?: return null
+                if (BuildConfig.DEBUG) ArtworkProbe.onNetwork()
                 cacheAndReturnBytes(bytes, DataSource.NETWORK, mimeType)
             }
         } catch (_: Exception) {
             null
         }
+    }
+
+    private fun readStreamBounded(input: java.io.InputStream, maxBytes: Long): ByteArray? {
+        val baos = ByteArrayOutputStream()
+        val buffer = ByteArray(8192)
+        var total = 0L
+        while (true) {
+            val read = input.read(buffer)
+            if (read == -1) break
+            total += read
+            if (total > maxBytes) return null
+            baos.write(buffer, 0, read)
+        }
+        return if (total > 0L) baos.toByteArray() else null
     }
 
     private suspend fun extractEmbeddedArtwork(uri: String): FetchResult? {
@@ -407,24 +400,22 @@ class AlbumArtFetcher(
         }
     }
 
-    // ── DiskCache & ImageSource helpers ──────────────────────────────────────
-
     private fun cacheAndReturnBytes(
         bytes: ByteArray,
         dataSource: DataSource,
         mimeType: String? = null,
     ): FetchResult? {
         if (bytes.isEmpty()) return null
-        val masterKey = options?.diskCacheKey
         val cache = diskCache
-        val canWrite = options?.diskCachePolicy?.writeEnabled == true
-        if (!masterKey.isNullOrEmpty() && cache != null && canWrite) {
-            writeBytesToDiskCache(cache, masterKey, bytes)?.let { snapshot ->
+        val diskKey = resolveDiskCacheKey()
+        val canWrite = options?.diskCachePolicy?.writeEnabled != false
+        if (cache != null && canWrite && diskKey.isNotEmpty()) {
+            writeBytesToDiskCache(cache, diskKey, bytes)?.let { snapshot ->
                 return SourceFetchResult(
                     source = ImageSource(
                         file = snapshot.data,
                         fileSystem = cache.fileSystem,
-                        diskCacheKey = masterKey,
+                        diskCacheKey = diskKey,
                         closeable = snapshot,
                     ),
                     mimeType = mimeType,
@@ -458,67 +449,25 @@ class AlbumArtFetcher(
         }
     }
 
-    private fun openThumbSnapshotResult(cache: DiskCache, thumbKey: String): FetchResult? {
-        val snapshot = cache.openSnapshot(thumbKey) ?: return null
-        return try {
-            val bytes = snapshot.use { snap ->
-                cache.fileSystem.read(snap.data) { readByteArray() }
-            }
-            val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
-            ImageFetchResult(
-                image = bitmap.asImage(),
-                isSampled = true,
-                dataSource = DataSource.DISK,
-            )
-        } catch (_: Exception) {
-            null
-        }
-    }
-
     private fun writeBytesToDiskCache(cache: DiskCache, key: String, bytes: ByteArray): DiskCache.Snapshot? {
-        val editor = cache.openEditor(key) ?: return null
+        val editor = try {
+            cache.openEditor(key)
+        } catch (e: Exception) {
+            Timber.tag("AlbumArtFetcher").e(e, "openEditor failed for key=%s", key)
+            null
+        } ?: run {
+            Timber.tag("AlbumArtFetcher").w("openEditor returned null for key=%s", key)
+            return null
+        }
         return try {
-            cache.fileSystem.write(editor.data) {
-                write(bytes)
-            }
+            cache.fileSystem.write(editor.data) { write(bytes) }
             editor.commitAndOpenSnapshot()
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Timber.tag("AlbumArtFetcher").e(e, "write failed for key=%s size=%d", key, bytes.size)
             try { editor.abort() } catch (_: Exception) { }
             null
         }
     }
-
-    private fun writeBitmapToDiskCache(cache: DiskCache, key: String, bitmap: Bitmap) {
-        val editor = cache.openEditor(key) ?: return
-        try {
-            val format = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                Bitmap.CompressFormat.WEBP_LOSSY
-            } else {
-                @Suppress("DEPRECATION")
-                Bitmap.CompressFormat.JPEG
-            }
-            cache.fileSystem.sink(editor.data).buffer().use { sink ->
-                sink.outputStream().use { out ->
-                    bitmap.compress(format, 85, out)
-                }
-            }
-            editor.commit()
-        } catch (_: Exception) {
-            try { editor.abort() } catch (_: Exception) { }
-        }
-    }
-
-    private fun cropToSquare(bitmap: Bitmap): Bitmap {
-        val width = bitmap.width
-        val height = bitmap.height
-        if (width == height) return bitmap
-        val size = minOf(width, height)
-        val x = (width - size) / 2
-        val y = (height - size) / 2
-        return Bitmap.createBitmap(bitmap, x, y, size, size)
-    }
-
-    // ── Factories ────────────────────────────────────────────────────────────
 
     class SongFactory : Fetcher.Factory<SongArtworkParams> {
         override fun create(
@@ -531,7 +480,6 @@ class AlbumArtFetcher(
             customArtworkUri = data.song.customArtworkUri,
             mediaUri = data.song.mediaUri,
             context = options.context,
-            requestedSize = resolveFactorySize(data.size, options),
             dateModified = data.song.dateModified,
             options = options,
             diskCache = imageLoader.diskCache,
@@ -549,10 +497,10 @@ class AlbumArtFetcher(
             customArtworkUri = data.customCoverUri,
             mediaUri = null,
             context = options.context,
-            requestedSize = resolveFactorySize(data.size, options),
             dateModified = 0L,
             options = options,
             diskCache = imageLoader.diskCache,
+            representativeMediaUri = data.representativeMediaUri.ifEmpty { null },
         )
     }
 
@@ -577,7 +525,6 @@ class AlbumArtFetcher(
                             customArtworkUri = "",
                             mediaUri = null,
                             context = options.context,
-                            requestedSize = resolveFactorySize(MASTER_ARTWORK_SIZE, options),
                             options = options,
                             diskCache = imageLoader.diskCache,
                         )
@@ -589,7 +536,6 @@ class AlbumArtFetcher(
                     customArtworkUri = "",
                     mediaUri = uriStr,
                     context = options.context,
-                    requestedSize = resolveFactorySize(MASTER_ARTWORK_SIZE, options),
                     options = options,
                     diskCache = imageLoader.diskCache,
                 )

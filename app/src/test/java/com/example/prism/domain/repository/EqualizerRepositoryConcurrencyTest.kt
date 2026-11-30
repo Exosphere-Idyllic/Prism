@@ -52,7 +52,7 @@ class EqualizerRepositoryConcurrencyTest {
         coEvery { mockPreferences.equalizerConfigFlow } returns flowOf(EqualizerConfig())
         repository = EqualizerRepositoryImpl(
             preferences = mockPreferences,
-            scope = testScope,
+            scope = testScope.backgroundScope,
             dispatchers = testDispatcherProvider,
         )
         testScope.advanceUntilIdle()

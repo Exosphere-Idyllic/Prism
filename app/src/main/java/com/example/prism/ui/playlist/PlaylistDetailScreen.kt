@@ -23,9 +23,12 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.paging.compose.LazyPagingItems
+import androidx.paging.compose.collectAsLazyPagingItems
 import com.example.prism.R
 import com.example.prism.data.entity.Song
 import com.example.prism.domain.repository.PlaylistRepository
+import com.example.prism.player.PlaybackQueueSource
 import com.example.prism.ui.components.DetailHeroHeader
 import com.example.prism.ui.components.DetailSongList
 import com.example.prism.ui.components.DetailTopBar
@@ -51,18 +54,22 @@ fun PlaylistDetailScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val rawSongs by remember(playlistId) { libraryViewModel.getSongsForPlaylist(playlistId) }
-        .collectAsStateWithLifecycle(initialValue = emptyList())
-    val songs = remember(rawSongs) { rawSongs.toImmutableList() }
+    val lazySongs = remember(playlistId) { libraryViewModel.getSongsForPlaylistPaging(playlistId) }
+        .collectAsLazyPagingItems()
     val favoriteSongIds by libraryViewModel.favoriteSongIds.collectAsStateWithLifecycle()
     val currentSong by playbackViewModel.currentSong.collectAsStateWithLifecycle()
     val isPlaying by playbackViewModel.isPlayingState.collectAsStateWithLifecycle()
 
-    val onPlayAll = remember(songs, playbackViewModel) {
-        { if (songs.isNotEmpty()) playbackViewModel.playSong(songs.first(), songs) }
+    val onPlayAll = remember(playlistId, lazySongs, playbackViewModel) {
+        {
+            val firstSong = if (lazySongs.itemCount > 0) lazySongs.peek(0) else null
+            if (firstSong != null) {
+                playbackViewModel.playSong(firstSong, PlaybackQueueSource.Playlist(playlistId))
+            }
+        }
     }
-    val onPlaySong = remember(songs, playbackViewModel) {
-        { song: Song -> playbackViewModel.playSong(song, songs) }
+    val onPlaySong = remember(playlistId, playbackViewModel) {
+        { song: Song -> playbackViewModel.playSong(song, PlaybackQueueSource.Playlist(playlistId)) }
     }
     val onToggleFavorite = remember(libraryViewModel) {
         { song: Song -> libraryViewModel.toggleFavorite(song) }
@@ -73,7 +80,7 @@ fun PlaylistDetailScreen(
 
     PlaylistDetailContent(
         playlistName = playlistName,
-        songs = songs,
+        songs = lazySongs,
         currentSongId = currentSong?.id,
         isPlaying = isPlaying,
         favoriteSongIds = favoriteSongIds,
@@ -84,6 +91,91 @@ fun PlaylistDetailScreen(
         onRemoveSong = onRemoveSong,
         modifier = modifier,
     )
+}
+
+@Composable
+fun PlaylistDetailContent(
+    playlistName: String,
+    songs: LazyPagingItems<Song>,
+    currentSongId: String?,
+    isPlaying: Boolean,
+    favoriteSongIds: ImmutableSet<String>,
+    onBack: () -> Unit,
+    onPlayAll: () -> Unit,
+    onPlaySong: (Song) -> Unit,
+    onToggleFavorite: (Song) -> Unit,
+    onRemoveSong: (Song) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val displayName = if (PlaylistRepository.isFavorites(playlistName)) {
+        stringResource(R.string.playlist_favorites)
+    } else {
+        playlistName
+    }
+    val songCountText = pluralStringResource(R.plurals.songs_count, songs.itemCount, songs.itemCount)
+    val removeContentDesc = stringResource(R.string.cd_remove)
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(brush = AppBackgroundBrush)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+        ) {
+            DetailTopBar(
+                title = displayName,
+                onBack = onBack
+            )
+
+            DetailSongList(
+                songs = songs,
+                currentSongId = currentSongId,
+                isPlaying = isPlaying,
+                favoriteSongIds = favoriteSongIds,
+                onSongSelected = onPlaySong,
+                onFavoriteToggle = onToggleFavorite,
+                headerContent = {
+                    DetailHeroHeader(
+                        title = displayName,
+                        subtitle = songCountText,
+                        actionButtonText = stringResource(R.string.play_playlist),
+                        onActionClick = onPlayAll,
+                        artwork = {
+                            Box(
+                                modifier = Modifier
+                                    .size(100.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(AppAccentBg),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.MusicNote,
+                                    contentDescription = null,
+                                    tint = AppAccentSoft,
+                                    modifier = Modifier.size(44.dp)
+                                )
+                            }
+                        }
+                    )
+                },
+                trailingAction = { song ->
+                    val onRemove = remember(song, onRemoveSong) { { onRemoveSong(song) } }
+                    IconButton(onClick = onRemove, modifier = Modifier.size(40.dp)) {
+                        Icon(
+                            imageVector = Icons.Default.Delete,
+                            contentDescription = removeContentDesc,
+                            tint = AppDeleteTint.copy(alpha = 0.7f),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                },
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
 }
 
 @Composable

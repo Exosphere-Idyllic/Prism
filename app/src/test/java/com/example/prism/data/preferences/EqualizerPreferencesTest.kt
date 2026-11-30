@@ -8,7 +8,11 @@ import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 
+@RunWith(RobolectricTestRunner::class)
 class EqualizerPreferencesTest {
 
     private val json = Json {
@@ -66,5 +70,23 @@ class EqualizerPreferencesTest {
         assertEquals(0f, deserialized.preampDb, 0.001f)
         assertEquals("Flat", deserialized.selectedPreset)
         assertEquals(10, deserialized.bands.size)
+    }
+
+    @Test
+    fun versionedEncodeDecode_roundTripsAndSupportsLegacyUnversionedJson() {
+        val prefs = EqualizerPreferences(RuntimeEnvironment.getApplication())
+        val custom = EqualizerConfig(enabled = true, preampDb = -3.5f, selectedPreset = "Custom")
+
+        val encoded = prefs.encodeConfig(custom)
+        assertTrue(encoded.contains("\"schemaVersion\":1"))
+        assertEquals(custom, prefs.decodeConfig(encoded))
+
+        // Legacy JSON without schemaVersion wrapper must continue decoding cleanly
+        val legacyJson = json.encodeToString(EqualizerConfig.serializer(), custom)
+        assertEquals(custom, prefs.decodeConfig(legacyJson))
+
+        // Unknown future schemaVersion falls back cleanly without crashing
+        val futureJson = """{"schemaVersion":999,"config":{"enabled":true}}"""
+        assertEquals(EqualizerConfig(), prefs.decodeConfig(futureJson))
     }
 }

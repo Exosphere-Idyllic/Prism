@@ -7,7 +7,9 @@ import android.database.Cursor
 import android.net.Uri
 import android.provider.MediaStore
 import androidx.room.withTransaction
+import com.example.prism.data.artwork.ArtworkStorage
 import com.example.prism.data.db.AppDatabase
+import com.example.prism.data.db.DatabaseMaintenance
 import com.example.prism.data.entity.Song
 import com.example.prism.data.preferences.ScanPreferences
 import kotlinx.coroutines.CoroutineScope
@@ -40,6 +42,8 @@ class MediaStoreScannerImpl(
     private val database: AppDatabase,
     private val dispatchers: DispatcherProvider = DefaultDispatcherProvider(),
     private val scanPreferences: ScanPreferences = ScanPreferences(app),
+    private val artworkStorage: ArtworkStorage = ArtworkStorage(dispatchers),
+    private val databaseMaintenance: DatabaseMaintenance = DatabaseMaintenance(database),
     /** Called after a scan with the touched song and album IDs. */
     private val onScanChanged: ((changedSongIds: List<String>, changedAlbumIds: List<Long>, isFullScan: Boolean) -> Unit)? = null,
 ) : MediaStoreScanner {
@@ -69,6 +73,8 @@ class MediaStoreScannerImpl(
 
     companion object {
         private const val RECONCILE_INTERVAL_MS = 5 * 60 * 1000L
+        private const val STREAM_BATCH_SIZE = 500
+        private const val SQLITE_CHUNK_SIZE = 500
     }    // Shared MediaStore projection — declared once, reused by all query helpers.
     private val songProjection = arrayOf(
         MediaStore.Audio.Media._ID,
@@ -139,17 +145,17 @@ class MediaStoreScannerImpl(
             }
         }
         if (hasStarted.compareAndSet(false, true)) {
-            // Defer initial incremental scan past the cold-start frame window (1200 ms) when
-            // songs already exist in Room so MediaStore Binder queries never contend with first
-            // frame layout or initial Paging load.
-            val hasSongsAlready = database.songDao().getSongCountSync() > 0
-            if (hasSongsAlready) {
-                scope.launch(dispatchers.io) {
+            // Dispatch the DB check to IO so startObserving() never touches SQLite on the caller thread,
+            // and defer initial incremental scan past the cold-start frame window (1200 ms) when
+            // songs already exist in Room so MediaStore Binder queries never contend with startup UI.
+            scope.launch(dispatchers.io) {
+                val hasSongsAlready = database.songDao().getSongCountSync() > 0
+                if (hasSongsAlready) {
                     kotlinx.coroutines.delay(1200)
-                    scanRequests.trySend(false)
                 }
-            } else {
-                scanRequests.trySend(true)
+                if (hasStarted.get()) {
+                    scanRequests.trySend(!hasSongsAlready)
+                }
             }
         }
     }
@@ -191,20 +197,57 @@ class MediaStoreScannerImpl(
             (System.currentTimeMillis() - lastFullReconcileMs >= RECONCILE_INTERVAL_MS)
 
         try {
-            // Single lightweight MediaStore pass (_ID + DATE_MODIFIED) replaces separate
-            // ID-list + DATE_MODIFIED queries during reconciliation (~125 ms saved on cold scans).
-            val mediaStoreEntries = if (shouldReconcile) queryMediaStoreEntries() else null
-            ScanProbe.onPhase("queryMediaStoreEntries")
-
-            val toUpsert = mutableListOf<Song>()
-            val toDelete = mutableListOf<String>()
-
-            if (mediaStoreEntries != null) {
+            if (isFullScan) {
                 lastFullReconcileMs = System.currentTimeMillis()
                 scanPreferences.setLastFullReconcileTimestamp(lastFullReconcileMs)
-                if (isFullScan) {
-                    toUpsert.addAll(querySongsFromMediaStore())
-                } else {
+
+                val changedSongIds = mutableListOf<String>()
+                val changedAlbumIds = HashSet<Long>()
+
+                // Stream MediaStore cursor in batches of STREAM_BATCH_SIZE (500) so large
+                // libraries don't buffer 10k+ Song rows on heap or hold one giant WAL lock.
+                withContext(NonCancellable) {
+                    streamSongsFromMediaStore(batchSize = STREAM_BATCH_SIZE) { batch ->
+                        database.withTransaction {
+                            songDao.insertAllIgnore(batch)
+                        }
+                        upsertCount += batch.size
+                        for (song in batch) {
+                            changedSongIds.add(song.id)
+                            changedAlbumIds.add(song.albumId)
+                        }
+                    }
+                    ScanProbe.onPhase("streamFullScanUpsert")
+
+                    metadataUpdater.updateMetadata(
+                        toUpsert = emptyList(),
+                        oldSongRefs = emptyList(),
+                        deletedSongRefs = emptyList(),
+                        isFullScan = true,
+                    )
+                    ScanProbe.onPhase("metadataSync")
+                }
+
+                onScanChanged?.invoke(changedSongIds, changedAlbumIds.toList(), true)
+
+                val activeCoverUris = (songDao.getAllCustomArtworkUris() +
+                    database.albumDao().getAllCustomCoverUris()).toSet()
+                artworkStorage.deleteOrphanedCovers(app, activeCoverUris)
+
+                scanPreferences.setLastScanTimestamp((System.currentTimeMillis() / 1000L) - 5)
+                databaseMaintenance.onWriteCompleted(isFullScan = true)
+            } else {
+                // Single lightweight MediaStore pass (_ID + DATE_MODIFIED) replaces separate
+                // ID-list + DATE_MODIFIED queries during reconciliation (~125 ms saved on cold scans).
+                val mediaStoreEntries = if (shouldReconcile) queryMediaStoreEntries() else null
+                ScanProbe.onPhase("queryMediaStoreEntries")
+
+                val toUpsert = mutableListOf<Song>()
+                val toDelete = mutableListOf<String>()
+
+                if (mediaStoreEntries != null) {
+                    lastFullReconcileMs = System.currentTimeMillis()
+                    scanPreferences.setLastFullReconcileTimestamp(lastFullReconcileMs)
                     val changedOrAddedIds = mutableSetOf<Long>()
 
                     // 1. Detect added or modified songs in memory without hitting MediaStore a second time
@@ -226,70 +269,76 @@ class MediaStoreScannerImpl(
                             toDelete.add(dbId)
                         }
                     }
-                }
-            } else {
-                // Quick incremental scan (reconciliation deferred)
-                if (lastScanTimestamp > 0L) {
-                    val modifiedSongs = querySongsFromMediaStore(modifiedAfter = lastScanTimestamp)
-                    for (song in modifiedSongs) {
-                        val dbInfo = roomSongsInfo[song.id]
-                        if ((dbInfo == null) || (song.dateModified > dbInfo.dateModified)) {
-                            toUpsert.add(song)
+                } else {
+                    // Quick incremental scan (reconciliation deferred)
+                    if (lastScanTimestamp > 0L) {
+                        val modifiedSongs = querySongsFromMediaStore(modifiedAfter = lastScanTimestamp)
+                        for (song in modifiedSongs) {
+                            val dbInfo = roomSongsInfo[song.id]
+                            if ((dbInfo == null) || (song.dateModified > dbInfo.dateModified)) {
+                                toUpsert.add(song)
+                            }
                         }
                     }
                 }
-            }
 
-            // On isFullScan, oldSongs and songsToDelete are never needed.
-            // On incremental scan, chunk to prevent SQLite maximum variable limit exception.
-            val oldSongs = if (!isFullScan && toUpsert.isNotEmpty()) {
-                toUpsert.map { it.id }.chunked(200).flatMap { songDao.getSongsByIds(it) }
-            } else {
-                emptyList()
-            }
-            val songsToDelete = if (!isFullScan && toDelete.isNotEmpty()) {
-                toDelete.chunked(200).flatMap { songDao.getSongsByIds(it) }
-            } else {
-                emptyList()
-            }
-
-            ScanProbe.onPhase("diffAndQueryChanged")
-
-            val hasChanges = toUpsert.isNotEmpty() || toDelete.isNotEmpty()
-            if (!isFullScan && hasChanges) {
-                _isLoading.value = true
-            }
-
-            upsertCount = toUpsert.size
-            deleteCount = toDelete.size
-
-            // Skip the Room write transaction completely on 0-change incremental scans
-            if (hasChanges || isFullScan) {
-                withContext(NonCancellable) {
-                    database.withTransaction {
-                        if (toUpsert.isNotEmpty()) {
-                            toUpsert.chunked(200).forEach { chunk ->
-                                songDao.upsertPreservingUserFields(chunk, existingSyncInfo = roomSongsInfo)
-                            }
-                        }
-                        ScanProbe.onPhase("upsert")
-                        if (toDelete.isNotEmpty()) {
-                            toDelete.chunked(200).forEach { chunk ->
-                                songDao.deleteSongsByIds(chunk)
-                            }
-                        }
-                        ScanProbe.onPhase("delete")
-
-                        metadataUpdater.updateMetadata(toUpsert, oldSongs, songsToDelete, isFullScan)
-                        ScanProbe.onPhase("metadataSync")
-                    }
+                // Fetch lightweight 3-column SongMetadataRef projections instead of full 12-col Song rows.
+                val oldSongRefs = if (toUpsert.isNotEmpty()) {
+                    toUpsert.map { it.id }.chunked(SQLITE_CHUNK_SIZE).flatMap { songDao.getSongsMetadataByIds(it) }
+                } else {
+                    emptyList()
+                }
+                val deletedSongRefs = if (toDelete.isNotEmpty()) {
+                    toDelete.chunked(SQLITE_CHUNK_SIZE).flatMap { songDao.getSongsMetadataByIds(it) }
+                } else {
+                    emptyList()
                 }
 
-                val changedSongIds = (toUpsert.map { it.id } + toDelete).distinct()
-                val changedAlbumIds = (toUpsert.map { it.albumId } + oldSongs.map { it.albumId } + songsToDelete.map { it.albumId }).distinct()
-                onScanChanged?.invoke(changedSongIds, changedAlbumIds, isFullScan)
+                ScanProbe.onPhase("diffAndQueryChanged")
 
-                scanPreferences.setLastScanTimestamp((System.currentTimeMillis() / 1000L) - 5)
+                val hasChanges = toUpsert.isNotEmpty() || toDelete.isNotEmpty()
+                if (hasChanges) {
+                    _isLoading.value = true
+                }
+
+                upsertCount = toUpsert.size
+                deleteCount = toDelete.size
+
+                // Skip the Room write transaction completely on 0-change incremental scans
+                if (hasChanges) {
+                    withContext(NonCancellable) {
+                        database.withTransaction {
+                            if (toUpsert.isNotEmpty()) {
+                                toUpsert.chunked(SQLITE_CHUNK_SIZE).forEach { chunk ->
+                                    songDao.upsertPreservingUserFields(chunk, existingSyncInfo = roomSongsInfo)
+                                }
+                            }
+                            ScanProbe.onPhase("upsert")
+                            if (toDelete.isNotEmpty()) {
+                                toDelete.chunked(SQLITE_CHUNK_SIZE).forEach { chunk ->
+                                    songDao.deleteSongsByIds(chunk)
+                                }
+                            }
+                            ScanProbe.onPhase("delete")
+
+                            metadataUpdater.updateMetadata(toUpsert, oldSongRefs, deletedSongRefs, isFullScan = false)
+                            ScanProbe.onPhase("metadataSync")
+                        }
+                    }
+
+                    val changedSongIds = (toUpsert.map { it.id } + toDelete).distinct()
+                    val changedAlbumIds = (toUpsert.map { it.albumId } + oldSongRefs.map { it.albumId } + deletedSongRefs.map { it.albumId }).distinct()
+                    onScanChanged?.invoke(changedSongIds, changedAlbumIds, false)
+
+                    if (deletedSongRefs.isNotEmpty()) {
+                        val activeCoverUris = (songDao.getAllCustomArtworkUris() +
+                            database.albumDao().getAllCustomCoverUris()).toSet()
+                        artworkStorage.deleteOrphanedCovers(app, activeCoverUris)
+                    }
+
+                    scanPreferences.setLastScanTimestamp((System.currentTimeMillis() / 1000L) - 5)
+                    databaseMaintenance.onWriteCompleted(isFullScan = false)
+                }
             }
             ScanProbe.onPhase("setLastScanTimestamp")
         } catch (e: Exception) {
@@ -321,6 +370,38 @@ class MediaStoreScannerImpl(
             return null
         }
         return map
+    }
+
+    /**
+     * Streams songs from MediaStore in fixed-size batches so full scans of large
+     * libraries do not allocate all [Song] rows in memory at once.
+     */
+    private suspend fun streamSongsFromMediaStore(
+        batchSize: Int,
+        onBatch: suspend (List<Song>) -> Unit,
+    ) {
+        val uri = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+        val albumArtBaseUri = MediaStore.Audio.Albums.EXTERNAL_CONTENT_URI
+        val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0"
+        val batch = ArrayList<Song>(batchSize)
+
+        try {
+            app.contentResolver.query(uri, songProjection, selection, null, null)?.use { cursor ->
+                val cols = SongColumnIndices.from(cursor)
+                while (cursor.moveToNext()) {
+                    batch.add(parseSong(cursor, uri, albumArtBaseUri, cols))
+                    if (batch.size >= batchSize) {
+                        onBatch(batch.toList())
+                        batch.clear()
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Timber.e(e, "MediaStore streaming query failed")
+        }
+        if (batch.isNotEmpty()) {
+            onBatch(batch.toList())
+        }
     }
 
     /**

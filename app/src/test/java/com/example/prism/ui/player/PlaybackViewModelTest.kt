@@ -3,6 +3,7 @@ package com.example.prism.ui.player
 import androidx.media3.common.Player
 import com.example.prism.data.entity.Song
 import com.example.prism.player.PlaybackManager
+import com.example.prism.player.PlaybackQueueSource
 import com.example.prism.player.ProgressState
 import io.mockk.every
 import io.mockk.mockk
@@ -46,11 +47,11 @@ class PlaybackViewModelTest {
     @Test
     fun playSong_delegatesToPlaybackManager() {
         val song = createSong("1")
-        val playlist = listOf(song)
+        val source = PlaybackQueueSource.CustomSongs(listOf(song))
 
-        viewModel.playSong(song, playlist)
+        viewModel.playSong(song, source)
 
-        verify(exactly = 1) { playbackManager.playSong(song, playlist) }
+        verify(exactly = 1) { playbackManager.playSong(song, source) }
     }
 
     @Test

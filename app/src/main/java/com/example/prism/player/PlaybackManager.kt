@@ -14,6 +14,7 @@ import com.example.prism.core.util.PlayTapProbe
 import com.example.prism.data.entity.Song
 import com.example.prism.data.preferences.PlaybackPreferences
 import com.example.prism.domain.repository.LibraryRepository
+import com.example.prism.domain.repository.PlaylistRepository
 import com.example.prism.domain.repository.ScannerRepository
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CoroutineScope
@@ -42,7 +43,7 @@ interface PlaybackManager {
     val repeatModeState: StateFlow<Int>
     val playbackError: StateFlow<PlaybackError?>
 
-    fun playSong(song: Song, playlistSongs: List<Song> = emptyList())
+    fun playSong(song: Song, queueSource: PlaybackQueueSource = PlaybackQueueSource.AllLibrary)
     fun togglePlayPause()
     fun next()
     fun previous()
@@ -56,6 +57,7 @@ interface PlaybackManager {
 class PlaybackManagerImpl(
     private val app: Application,
     private val repository: LibraryRepository,
+    private val playlistRepository: PlaylistRepository,
     private val preferences: PlaybackPreferences,
     private val dispatchers: DispatcherProvider,
     private val scope: CoroutineScope,
@@ -119,7 +121,7 @@ class PlaybackManagerImpl(
     private val queueGeneration = AtomicLong(0L)
     private var expandJob: Job? = null
 
-    private val pendingPlay = AtomicReference<Pair<Song, List<Song>>?>(null)
+    private val pendingPlay = AtomicReference<Pair<Song, PlaybackQueueSource>?>(null)
 
     @Volatile
     private var mediaController: MediaController? = null
@@ -175,8 +177,8 @@ class PlaybackManagerImpl(
                     val controller = future.get() ?: return@addListener
                     mediaController = controller
                     setupController(controller)
-                    pendingPlay.getAndSet(null)?.let { (song, playlist) ->
-                        playSong(song, playlist)
+                    pendingPlay.getAndSet(null)?.let { (song, source) ->
+                        playSong(song, source)
                     }
                 } catch (e: Exception) {
                     Timber.e(e, "MediaController init failed")
@@ -338,17 +340,17 @@ class PlaybackManagerImpl(
         }
     }
 
-    override fun playSong(song: Song, playlistSongs: List<Song>) {
+    override fun playSong(song: Song, queueSource: PlaybackQueueSource) {
         val controller = mediaController
         if (controller == null) {
-            pendingPlay.set(song to playlistSongs)
+            pendingPlay.set(song to queueSource)
             initializeController()
             return
         }
         playJob?.cancel()
         expandJob?.cancel()
         queueGeneration.incrementAndGet()
-        PlayTapProbe.onPlayStart(hasPlaylist = playlistSongs.isNotEmpty())
+        PlayTapProbe.onPlayStart(hasPlaylist = queueSource !is PlaybackQueueSource.AllLibrary)
 
         playJob = scope.launch(dispatchers.main) {
             val isShuffle = _shuffleModeState.value
@@ -356,14 +358,32 @@ class PlaybackManagerImpl(
             // Single background hop for ID resolution, shuffle, window slicing, song lookup,
             // and MediaItem construction — eliminates 3 intermediate Main <-> IO/Default bounces.
             val (windowSongs, windowStart, mediaItems) = withContext(dispatchers.io) {
-                val originalIds: List<String> = if (playlistSongs.isNotEmpty()) {
-                    cachedContextSongs = playlistSongs.associateBy { it.id }
-                    val ids = playlistSongs.map { it.id }
-                    if (ids.any { it == song.id }) ids else listOf(song.id) + ids
-                } else {
-                    cachedContextSongs = null
-                    val ids = cachedLibraryIds ?: repository.getAllSongIds().also { cachedLibraryIds = it }
-                    if (ids.any { it == song.id }) ids else listOf(song.id) + ids
+                val originalIds: List<String> = when (queueSource) {
+                    is PlaybackQueueSource.CustomSongs -> {
+                        cachedContextSongs = queueSource.songs.associateBy { it.id }
+                        val ids = queueSource.songs.map { it.id }
+                        if (ids.any { it == song.id }) ids else listOf(song.id) + ids
+                    }
+                    is PlaybackQueueSource.Album -> {
+                        cachedContextSongs = null
+                        val ids = repository.getSongIdsByAlbum(queueSource.albumId)
+                        if (ids.any { it == song.id }) ids else listOf(song.id) + ids
+                    }
+                    is PlaybackQueueSource.Artist -> {
+                        cachedContextSongs = null
+                        val ids = repository.getSongIdsByArtist(queueSource.artistName)
+                        if (ids.any { it == song.id }) ids else listOf(song.id) + ids
+                    }
+                    is PlaybackQueueSource.Playlist -> {
+                        cachedContextSongs = null
+                        val ids = playlistRepository.getSongIdsByPlaylistId(queueSource.playlistId)
+                        if (ids.any { it == song.id }) ids else listOf(song.id) + ids
+                    }
+                    is PlaybackQueueSource.AllLibrary -> {
+                        cachedContextSongs = null
+                        val ids = cachedLibraryIds ?: repository.getAllSongIds().also { cachedLibraryIds = it }
+                        if (ids.any { it == song.id }) ids else listOf(song.id) + ids
+                    }
                 }
                 PlayTapProbe.onPhase("resolveIds")
                 originalQueueIds = originalIds

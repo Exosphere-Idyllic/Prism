@@ -154,4 +154,34 @@ class MigrationTest {
             assertEquals(1, cursor.count)
         }
     }
+
+    @Test
+    fun migrate6To7_updatesIndicesAndPopulatesRepresentativeMediaUri() {
+        helper.createDatabase(TEST_DB, 6).apply {
+            execSQL("""
+                INSERT INTO songs (id, title, artist, album, albumId, mediaUri, artworkUri,
+                                   duration, dateModified, track, customArtworkUri, customLyricsUri)
+                VALUES ('10', 'Song A', 'Artist A', 'Album A',
+                        42, 'content://media/external/audio/media/10', 'content://media/external/audio/albumart/42',
+                        180000, 12345, 1, '', '')
+            """)
+            execSQL("""
+                INSERT INTO albums (id, albumName, artist, coverPath, songCount, customCoverUri)
+                VALUES (42, 'Album A', 'Artist A', 'content://media/external/audio/albumart/42', 1, 'file:///covers/custom.webp')
+            """)
+            close()
+        }
+
+        val db = helper.runMigrationsAndValidate(TEST_DB, 7, true, AppDatabase.MIGRATION_6_7)
+
+        db.query("SELECT representativeMediaUri, customCoverUri FROM albums WHERE id = 42").use { cursor ->
+            assertEquals(true, cursor.moveToFirst())
+            assertEquals("content://media/external/audio/media/10", cursor.getString(0))
+            assertEquals("file:///covers/custom.webp", cursor.getString(1))
+        }
+
+        db.query("SELECT id, dateModified FROM songs").use { cursor ->
+            assertEquals(1, cursor.count)
+        }
+    }
 }

@@ -3,6 +3,7 @@ package com.example.prism.ui.player
 import androidx.lifecycle.ViewModel
 import com.example.prism.data.entity.Song
 import com.example.prism.player.PlaybackManager
+import com.example.prism.player.PlaybackQueueSource
 import com.example.prism.player.ProgressState
 import kotlinx.coroutines.flow.StateFlow
 
@@ -16,8 +17,11 @@ class PlaybackViewModel(
     val shuffleModeState: StateFlow<Boolean> = playbackManager.shuffleModeState
     val repeatModeState: StateFlow<Int> = playbackManager.repeatModeState
 
-    fun playSong(song: Song, playlistSongs: List<Song> = emptyList()) {
-        playbackManager.playSong(song, playlistSongs)
+    fun playSong(
+        song: Song,
+        queueSource: PlaybackQueueSource = PlaybackQueueSource.AllLibrary,
+    ) {
+        playbackManager.playSong(song, queueSource)
     }
 
     fun togglePlayPause() {

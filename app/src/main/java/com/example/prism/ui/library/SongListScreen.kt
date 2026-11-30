@@ -66,6 +66,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.paging.LoadState
 import androidx.paging.compose.LazyPagingItems
 import androidx.paging.compose.collectAsLazyPagingItems
+import androidx.paging.compose.itemContentType
+import androidx.paging.compose.itemKey
 import com.example.prism.R
 import com.example.prism.data.entity.Album
 import com.example.prism.data.entity.Artist
@@ -189,9 +191,11 @@ fun SongListScreen(
         { permissionLauncher.launch(permission) }
     }
 
-    // Collect lazySongs at screen scope so paging keeps its state across quick tab switches,
+    // Collect paging streams at screen scope so paging keeps its state across quick tab switches,
     // while keeping high-churn playback/search/count states scoped to individual slots below.
     val lazySongs = libraryViewModel.songsFlow.collectAsLazyPagingItems()
+    val lazyAlbums = libraryViewModel.albumsPagingFlow.collectAsLazyPagingItems()
+    val lazyArtists = libraryViewModel.artistsPagingFlow.collectAsLazyPagingItems()
 
     Box(modifier = modifier.fillMaxSize()) {
         SongListScaffold(
@@ -260,9 +264,8 @@ fun SongListScreen(
                     }
                     LibraryTab.Albumes -> {
                         val isLoading by libraryViewModel.isLoading.collectAsStateWithLifecycle()
-                        val albums by libraryViewModel.albumsFlow.collectAsStateWithLifecycle(persistentListOf())
                         AlbumsTabContent(
-                            albums = albums,
+                            albums = lazyAlbums,
                             isLoading = isLoading,
                             gridState = albumsGridState,
                             onNavigateToAlbum = onNavigateToAlbum,
@@ -280,9 +283,8 @@ fun SongListScreen(
                     }
                     LibraryTab.Artistas -> {
                         val isLoading by libraryViewModel.isLoading.collectAsStateWithLifecycle()
-                        val artists by libraryViewModel.artistsFlow.collectAsStateWithLifecycle(persistentListOf())
                         ArtistsTabContent(
-                            artists = artists,
+                            artists = lazyArtists,
                             isLoading = isLoading,
                             listState = artistsListState,
                             onNavigateToArtist = onNavigateToArtist,
@@ -497,19 +499,20 @@ private fun SongsTabContent(
 
 @Composable
 private fun AlbumsTabContent(
-    albums: ImmutableList<Album>,
+    albums: LazyPagingItems<Album>,
     isLoading: Boolean,
     gridState: LazyGridState,
     onNavigateToAlbum: (Long, String, String, String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val isAlbumsLoading = isLoading && albums.isEmpty()
+    val isAlbumsLoading = albums.itemCount == 0 &&
+        (albums.loadState.refresh is LoadState.Loading || isLoading)
     val defaultCoverPainters = rememberDefaultCoverPainters()
     if (isAlbumsLoading) {
         Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             CircularProgressIndicator(color = AppAccent)
         }
-    } else if (albums.isEmpty()) {
+    } else if (albums.itemCount == 0) {
         EmptyLibrary(modifier = modifier.fillMaxSize())
     } else {
         LazyVerticalGrid(
@@ -521,10 +524,11 @@ private fun AlbumsTabContent(
             modifier = modifier.fillMaxSize(),
         ) {
             items(
-                items = albums,
-                key = { it.id },
-                contentType = { "album" }
-            ) { album ->
+                count = albums.itemCount,
+                key = albums.itemKey { it.id },
+                contentType = albums.itemContentType { "album" },
+            ) { index ->
+                val album = albums[index] ?: return@items
                 val onClick = remember(album.id, album.albumName, album.coverPath, album.customCoverUri, onNavigateToAlbum) {
                     { onNavigateToAlbum(album.id, album.albumName, album.coverPath, album.customCoverUri) }
                 }
@@ -538,6 +542,7 @@ private fun AlbumsTabContent(
     }
 }
 
+// TODO: paginate if dataset > 500 playlists.
 @Composable
 private fun PlaylistsTabContent(
     playlists: ImmutableList<PlaylistWithCount>,
@@ -598,18 +603,19 @@ private fun PlaylistsTabContent(
 
 @Composable
 private fun ArtistsTabContent(
-    artists: ImmutableList<Artist>,
+    artists: LazyPagingItems<Artist>,
     isLoading: Boolean,
     listState: LazyListState,
     onNavigateToArtist: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val isArtistsLoading = isLoading && artists.isEmpty()
+    val isArtistsLoading = artists.itemCount == 0 &&
+        (artists.loadState.refresh is LoadState.Loading || isLoading)
     if (isArtistsLoading) {
         Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             CircularProgressIndicator(color = AppAccent)
         }
-    } else if (artists.isEmpty()) {
+    } else if (artists.itemCount == 0) {
         EmptyLibrary(modifier = modifier.fillMaxSize())
     } else {
         LazyColumn(
@@ -619,10 +625,11 @@ private fun ArtistsTabContent(
             modifier = modifier.fillMaxSize()
         ) {
             items(
-                items = artists,
-                key = { it.name },
-                contentType = { "artist" }
-            ) { artist ->
+                count = artists.itemCount,
+                key = artists.itemKey { it.name },
+                contentType = artists.itemContentType { "artist" },
+            ) { index ->
+                val artist = artists[index] ?: return@items
                 val onClick = remember(artist.name, onNavigateToArtist) {
                     { onNavigateToArtist(artist.name) }
                 }

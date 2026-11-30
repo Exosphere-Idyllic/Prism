@@ -207,8 +207,9 @@ class ArtworkFetcherTest {
                 dateModified = 1000L,
             )
             val key = SongArtworkKeyer().key(SongArtworkParams(song = song, size = 512), coil3.request.Options(app))
-            val options = coil3.request.Options(
+            val options160 = coil3.request.Options(
                 context = app,
+                size = coil3.size.Size(160, 160),
                 diskCacheKey = key,
                 diskCachePolicy = coil3.request.CachePolicy.ENABLED,
             )
@@ -220,27 +221,34 @@ class ArtworkFetcherTest {
                 customArtworkUri = song.customArtworkUri,
                 mediaUri = song.mediaUri,
                 context = app,
-                requestedSize = 512,
                 dateModified = song.dateModified,
-                options = options,
+                options = options160,
                 diskCache = diskCache,
             )
             val firstResult = fetcher1.fetch()
             org.junit.Assert.assertTrue(firstResult is coil3.fetch.SourceFetchResult)
             (firstResult as coil3.fetch.SourceFetchResult).source.close()
 
-            // Remove the original file; a subsequent fetch must still succeed purely from DiskCache
+            // Master-only strategy: no _t160 side-entry should be created in DiskCache
+            org.junit.Assert.assertNull(diskCache.openSnapshot("${key}_t160"))
+
+            // Remove the original file; a subsequent 512px fetch must still succeed purely from DiskCache
             org.junit.Assert.assertTrue(tempSourceFile.delete())
 
+            val options512 = coil3.request.Options(
+                context = app,
+                size = coil3.size.Size(512, 512),
+                diskCacheKey = key,
+                diskCachePolicy = coil3.request.CachePolicy.ENABLED,
+            )
             val fetcher2 = AlbumArtFetcher(
                 albumId = song.albumId,
                 artworkUri = song.artworkUri,
                 customArtworkUri = song.customArtworkUri,
                 mediaUri = song.mediaUri,
                 context = app,
-                requestedSize = 512,
                 dateModified = song.dateModified,
-                options = options,
+                options = options512,
                 diskCache = diskCache,
             )
             val cachedResult = fetcher2.fetch()
@@ -296,7 +304,6 @@ class ArtworkFetcherTest {
                 customArtworkUri = url,
                 mediaUri = "content://media/99",
                 context = app,
-                requestedSize = 512,
                 dateModified = 2000L,
                 options = options,
                 diskCache = diskCache,
@@ -315,6 +322,83 @@ class ArtworkFetcherTest {
         } finally {
             server.close()
             serverThread.join(2_000)
+            cacheDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun diskCache_writesAndReadsWhenOptionsDiskCacheKeyIsNull() = kotlinx.coroutines.runBlocking {
+        val app = org.robolectric.RuntimeEnvironment.getApplication()
+        val cacheDir = java.io.File(app.cacheDir, "test_coil_disk_null_key_${System.nanoTime()}").apply { mkdirs() }
+        val tempSourceFile = java.io.File(app.cacheDir, "test_cover_null_key_${System.nanoTime()}.png")
+        try {
+            val bmp = android.graphics.Bitmap.createBitmap(2, 2, android.graphics.Bitmap.Config.ARGB_8888)
+            java.io.FileOutputStream(tempSourceFile).use { out ->
+                bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
+            }
+            bmp.recycle()
+
+            val diskCache = coil3.disk.DiskCache.Builder()
+                .directory(okio.Path.Companion.run { cacheDir.absolutePath.toPath() })
+                .maxSizeBytes(4L * 1024 * 1024)
+                .build()
+
+            val song = com.example.prism.data.entity.Song(
+                id = "disk_null_key",
+                title = "Disk Song",
+                artist = "Artist",
+                album = "Album",
+                albumId = 10L,
+                mediaUri = "content://media/10",
+                artworkUri = "",
+                customArtworkUri = tempSourceFile.toURI().toString(),
+                duration = 120_000L,
+                dateModified = 1000L,
+            )
+            // Production ImageRequest does not set diskCacheKey on Options
+            val optionsNoKey = coil3.request.Options(
+                context = app,
+                size = coil3.size.Size(64, 64),
+                diskCacheKey = null,
+                diskCachePolicy = coil3.request.CachePolicy.ENABLED,
+            )
+
+            AlbumArtFetcher.clearNegativeCache()
+            val fetcher1 = AlbumArtFetcher(
+                albumId = song.albumId,
+                artworkUri = song.artworkUri,
+                customArtworkUri = song.customArtworkUri,
+                mediaUri = song.mediaUri,
+                context = app,
+                dateModified = song.dateModified,
+                options = optionsNoKey,
+                diskCache = diskCache,
+            )
+            val firstResult = fetcher1.fetch()
+            org.junit.Assert.assertTrue(firstResult is coil3.fetch.SourceFetchResult)
+            (firstResult as coil3.fetch.SourceFetchResult).source.close()
+
+            // Remove source file: second fetch with null diskCacheKey must still hit DiskCache
+            org.junit.Assert.assertTrue(tempSourceFile.delete())
+
+            val fetcher2 = AlbumArtFetcher(
+                albumId = song.albumId,
+                artworkUri = song.artworkUri,
+                customArtworkUri = song.customArtworkUri,
+                mediaUri = song.mediaUri,
+                context = app,
+                dateModified = song.dateModified,
+                options = optionsNoKey,
+                diskCache = diskCache,
+            )
+            val cachedResult = fetcher2.fetch()
+            org.junit.Assert.assertTrue(cachedResult is coil3.fetch.SourceFetchResult)
+            val sourceResult = cachedResult as coil3.fetch.SourceFetchResult
+            assertEquals(coil3.decode.DataSource.DISK, sourceResult.dataSource)
+            sourceResult.source.close()
+            diskCache.shutdown()
+        } finally {
+            tempSourceFile.delete()
             cacheDir.deleteRecursively()
         }
     }

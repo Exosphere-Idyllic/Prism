@@ -35,6 +35,7 @@ import com.skydoves.landscapist.ImageOptions
 import com.skydoves.landscapist.coil3.CoilImage
 import com.skydoves.landscapist.components.rememberImageComponent
 import com.skydoves.landscapist.crossfade.CrossfadePlugin
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 
 /**
@@ -55,6 +56,7 @@ fun EditArtworkDialog(
     val scope = rememberCoroutineScope()
     var isProcessingImage by remember { mutableStateOf(false) }
     var selectedUri by remember { mutableStateOf(currentCustomUri) }
+    val sessionPickedUris = remember { mutableStateListOf<String>() }
     var urlInput by remember {
         mutableStateOf(
             if (currentCustomUri.startsWith("http://", ignoreCase = true) ||
@@ -67,6 +69,18 @@ fun EditArtworkDialog(
         )
     }
 
+    fun cleanupUnselectedSessionFiles(keepUri: String?) {
+        val toDelete = sessionPickedUris.filter { it != keepUri }
+        sessionPickedUris.clear()
+        if (toDelete.isNotEmpty()) {
+            scope.launch(NonCancellable) {
+                toDelete.forEach { uri ->
+                    ArtworkStorage.deleteIfInternalFile(context, uri)
+                }
+            }
+        }
+    }
+
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
@@ -75,6 +89,7 @@ fun EditArtworkDialog(
             scope.launch {
                 val internalUri = ArtworkStorage.copyUriToInternalStorage(context, uri)
                 if (internalUri != null) {
+                    sessionPickedUris.add(internalUri)
                     selectedUri = internalUri
                     urlInput = ""
                 }
@@ -84,7 +99,10 @@ fun EditArtworkDialog(
     }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            cleanupUnselectedSessionFiles(keepUri = null)
+            onDismiss()
+        },
         modifier = Modifier.imePadding(),
         title = {
             Text(
@@ -254,7 +272,9 @@ fun EditArtworkDialog(
         confirmButton = {
             TextButton(
                 onClick = {
-                    onSave(selectedUri.trim())
+                    val finalUri = selectedUri.trim()
+                    cleanupUnselectedSessionFiles(keepUri = finalUri)
+                    onSave(finalUri)
                     onDismiss()
                 },
                 enabled = !isProcessingImage,
@@ -267,7 +287,12 @@ fun EditArtworkDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(
+                onClick = {
+                    cleanupUnselectedSessionFiles(keepUri = null)
+                    onDismiss()
+                }
+            ) {
                 Text(
                     text = stringResource(R.string.cancel),
                     color = AppTextSecondary

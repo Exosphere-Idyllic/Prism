@@ -21,6 +21,8 @@ import coil3.compose.AsyncImage
 import coil3.request.allowHardware
 import coil3.request.crossfade
 import coil3.request.ImageRequest
+import coil3.size.Precision
+import coil3.size.Scale
 import coil3.toBitmap
 import com.example.prism.R
 import com.example.prism.data.artwork.AlbumArtFetcher
@@ -71,6 +73,24 @@ fun rememberDefaultCoverPainters(): ImmutableList<Painter> {
     }
 }
 
+internal fun songDiskCacheKey(
+    song: Song,
+    size: Int = AlbumArtFetcher.MASTER_ARTWORK_SIZE,
+): String {
+    val custom = if (song.customArtworkUri.isNotEmpty()) "_c${song.customArtworkUri.hashCode()}" else ""
+    return "sa_${song.id}_${song.dateModified}${custom}_s$size"
+}
+
+internal fun albumDiskCacheKey(
+    albumId: Long,
+    coverUri: String,
+    customCoverUri: String,
+    size: Int = AlbumArtFetcher.MASTER_ARTWORK_SIZE,
+): String {
+    val custom = if (customCoverUri.isNotEmpty()) "_c${customCoverUri.hashCode()}" else ""
+    return "aa_${albumId}${custom}_s$size"
+}
+
 /**
  * Prefetches upcoming song artwork into Coil's memory/disk cache ahead of scrolling.
  * Tracks scroll direction so upward flings don't waste bandwidth prefetching forward,
@@ -93,11 +113,11 @@ fun SongArtworkPrefetchEffect(
         if (itemCount <= 0) return@LaunchedEffect
         var lastFirstIndex = 0
         var lastPrefetchedUpTo = -1
-        snapshotFlow { listState.firstVisibleItemIndex }
+        snapshotFlow { listState.firstVisibleItemIndex to listState.isScrollInProgress }
             .distinctUntilChanged()
             .conflate()
-            .collect { firstIndex ->
-                if (firstIndex < 0) return@collect
+            .collect { (firstIndex, isScrolling) ->
+                if (firstIndex < 0 || isScrolling) return@collect
                 val scrollingForward = firstIndex >= lastFirstIndex
                 lastFirstIndex = firstIndex
                 if (!scrollingForward) {
@@ -116,6 +136,7 @@ fun SongArtworkPrefetchEffect(
                     val prefetchRequest = ImageRequest.Builder(context)
                         .data(SongArtworkParams(song = nextSong, size = AlbumArtFetcher.MASTER_ARTWORK_SIZE))
                         .size(size)
+                        .diskCacheKey(songDiskCacheKey(nextSong, size))
                         .build()
                     imageLoader.enqueue(prefetchRequest)
                 }
@@ -197,7 +218,10 @@ fun SongArtwork(
         ImageRequest.Builder(context)
             .data(SongArtworkParams(song = song, size = AlbumArtFetcher.MASTER_ARTWORK_SIZE))
             .size(size)
+            .precision(Precision.INEXACT)
+            .scale(Scale.FILL)
             .crossfade(crossfade)
+            .diskCacheKey(songDiskCacheKey(song, size))
             .apply {
                 if (currentOnPaletteLoaded != null) {
                     allowHardware(false) // Software bitmap required to read pixels for Palette generation
@@ -245,6 +269,7 @@ fun AlbumArtwork(
     contentDescription: String?,
     modifier: Modifier = Modifier,
     customCoverUri: String = "",
+    representativeMediaUri: String = "",
     size: Int = 256,
     crossfade: Boolean = false,
     defaultCoverPainters: ImmutableList<Painter>? = null,
@@ -268,7 +293,7 @@ fun AlbumArtwork(
     val context = LocalContext.current
     val imageLoader = remember(context) { SingletonImageLoader.get(context) }
 
-    val imageRequest = remember(albumId, coverUri, customCoverUri, size, crossfade, context) {
+    val imageRequest = remember(albumId, coverUri, customCoverUri, representativeMediaUri, size, crossfade, context) {
         ImageRequest.Builder(context)
             .data(
                 AlbumArtworkParams(
@@ -276,10 +301,14 @@ fun AlbumArtwork(
                     coverUri = coverUri,
                     customCoverUri = customCoverUri,
                     size = AlbumArtFetcher.MASTER_ARTWORK_SIZE,
+                    representativeMediaUri = representativeMediaUri,
                 )
             )
             .size(size)
+            .precision(Precision.INEXACT)
+            .scale(Scale.FILL)
             .crossfade(crossfade)
+            .diskCacheKey(albumDiskCacheKey(albumId, coverUri, customCoverUri, size))
             .build()
     }
 
@@ -329,6 +358,9 @@ fun PlayerSongArtwork(
         ImageRequest.Builder(context)
             .data(SongArtworkParams(song = song, size = AlbumArtFetcher.MASTER_ARTWORK_SIZE))
             .size(512)
+            .precision(Precision.INEXACT)
+            .scale(Scale.FILL)
+            .diskCacheKey(songDiskCacheKey(song, 512))
             .allowHardware(false) // Software bitmap required for Palette pixel reading
             .build()
     }
@@ -383,6 +415,9 @@ fun AlbumHeroArtwork(
                 )
             )
             .size(size)
+            .precision(Precision.INEXACT)
+            .scale(Scale.FILL)
+            .diskCacheKey(albumDiskCacheKey(albumId, coverUri, customCoverUri, size))
             .build()
     }
 

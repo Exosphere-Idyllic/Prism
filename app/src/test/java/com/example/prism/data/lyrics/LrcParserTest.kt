@@ -71,7 +71,36 @@ class LrcParserTest {
         val result = LrcParser.parse(lrc)
         assertTrue(result.isSynced)
         assertEquals(1, result.lines.size)
+        // +500ms offset means lyrics appear 500ms sooner → subtract from timestamp
+        assertEquals(4_500L, result.lines[0].timestampMs)
+    }
+
+    @Test
+    fun parse_negativeOffsetTag_adjustsTimestampsLater() {
+        val lrc = """
+            [offset:-500]
+            [00:05.00]First line
+        """.trimIndent()
+
+        val result = LrcParser.parse(lrc)
+        assertTrue(result.isSynced)
+        assertEquals(1, result.lines.size)
+        // -500ms offset means lyrics appear 500ms later → subtract a negative = add
         assertEquals(5_500L, result.lines[0].timestampMs)
+    }
+
+    @Test
+    fun parse_offsetTagClampedToZero_doesNotGoNegative() {
+        val lrc = """
+            [offset:+10000]
+            [00:05.00]First line
+        """.trimIndent()
+
+        val result = LrcParser.parse(lrc)
+        assertTrue(result.isSynced)
+        assertEquals(1, result.lines.size)
+        // coerceAtLeast(0) ensures timestamps never go below zero
+        assertEquals(0L, result.lines[0].timestampMs)
     }
 
     @Test

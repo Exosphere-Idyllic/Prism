@@ -1,11 +1,13 @@
 package com.example.prism.data.db
 
+import androidx.paging.PagingSource
 import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
 import com.example.prism.data.entity.Playlist
+import com.example.prism.data.entity.PlaylistSong
 import com.example.prism.data.entity.Song
 import com.example.prism.domain.model.PlaylistWithCount
 import kotlinx.coroutines.flow.Flow
@@ -21,22 +23,34 @@ interface PlaylistDao {
     @Query("DELETE FROM playlists WHERE id = :id")
     suspend fun deletePlaylist(id: Long)
 
-    // Single query for the whole list — avoids one Flow<Int> subscription per row.
-    // LEFT JOIN + GROUP BY so playlists with zero songs still come back with count = 0.
+    /**
+     * Correlated COUNT subquery replaces LEFT JOIN + GROUP BY, eliminating the TEMP B-TREE
+     * ORDER BY materialisation on large playlist tables. Playlists with zero songs return 0.
+     */
     @Query(
         """
         SELECT p.id AS id, p.name AS name, p.createdAt AS createdAt, p.updatedAt AS updatedAt,
-               COUNT(ps.songId) AS songCount
+               (SELECT COUNT(*) FROM playlist_songs ps WHERE ps.playlistId = p.id) AS songCount
         FROM playlists p
-        LEFT JOIN playlist_songs ps ON ps.playlistId = p.id
-        GROUP BY p.id
         ORDER BY p.name ASC
-    """,
+        """,
     )
     fun getAllPlaylistsWithCounts(): Flow<List<PlaylistWithCount>>
 
     @Query("DELETE FROM playlist_songs WHERE playlistId = :playlistId AND songId = :songId")
     suspend fun deletePlaylistSong(playlistId: Long, songId: String)
+
+    /**
+     * Batch-deletes a set of songs from a playlist in a single SQL statement
+     * instead of looping [deletePlaylistSong] N times.
+     */
+    @Query(
+        """
+        DELETE FROM playlist_songs
+        WHERE playlistId = :playlistId AND songId IN (:songIds)
+        """,
+    )
+    suspend fun deletePlaylistSongs(playlistId: Long, songIds: List<String>)
 
     @Query("SELECT EXISTS(SELECT 1 FROM playlist_songs WHERE playlistId = :playlistId AND songId = :songId)")
     suspend fun isSongInPlaylist(playlistId: Long, songId: String): Boolean
@@ -48,7 +62,7 @@ interface PlaylistDao {
         INNER JOIN playlists p ON p.id = ps.playlistId
         WHERE p.name = :name
         ORDER BY ps.position ASC
-    """,
+        """,
     )
     fun getPlaylistSongIdsFlow(name: String): Flow<List<String>>
 
@@ -58,9 +72,37 @@ interface PlaylistDao {
         JOIN playlist_songs ps ON s.id = ps.songId
         WHERE ps.playlistId = :playlistId
         ORDER BY ps.position ASC
-    """,
+        """,
     )
     fun getSongsForPlaylist(playlistId: Long): Flow<List<Song>>
+
+    /**
+     * Paging source for [PlaylistDetailScreen] — streams songs in position order.
+     * Backed by [index_playlist_songs_playlistId_position_songId] covering index.
+     */
+    @Query(
+        """
+        SELECT s.* FROM songs s
+        JOIN playlist_songs ps ON s.id = ps.songId
+        WHERE ps.playlistId = :playlistId
+        ORDER BY ps.position ASC
+        """,
+    )
+    fun getSongsForPlaylistPaging(playlistId: Long): PagingSource<Int, Song>
+
+    /**
+     * Returns all song IDs for a playlist in position order without loading full Song rows.
+     * Used by [PlaybackManager] to build the playback queue for a playlist source.
+     * Covered by [index_playlist_songs_playlistId_position_songId] — index-only scan.
+     */
+    @Query(
+        """
+        SELECT songId FROM playlist_songs
+        WHERE playlistId = :playlistId
+        ORDER BY position ASC
+        """,
+    )
+    suspend fun getSongIdsByPlaylistId(playlistId: Long): List<String>
 
     /**
      * Inserts a song into a playlist at the next available position atomically.
@@ -73,7 +115,7 @@ interface PlaylistDao {
         INSERT OR IGNORE INTO playlist_songs (playlistId, songId, position)
         SELECT :playlistId, :songId, COALESCE(MAX(position) + 1, 0)
         FROM playlist_songs WHERE playlistId = :playlistId
-    """,
+        """,
     )
     suspend fun insertPlaylistSongAtEnd(playlistId: Long, songId: String)
 
@@ -91,9 +133,16 @@ interface PlaylistDao {
         """
         INSERT OR IGNORE INTO playlist_songs (playlistId, songId, position)
         VALUES (:playlistId, :songId, :position)
-    """,
+        """,
     )
     suspend fun insertPlaylistSongAtPosition(playlistId: Long, songId: String, position: Int)
+
+    /**
+     * Batch insert variant used when the caller already holds a [PlaylistSong] list
+     * with pre-computed positions. Single compiled statement — no loop overhead.
+     */
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertPlaylistSongsBatch(items: List<PlaylistSong>)
 
     /**
      * Adds multiple songs to a playlist in a single transaction, preserving input order.
@@ -104,9 +153,10 @@ interface PlaylistDao {
     suspend fun insertPlaylistSongsAtEnd(playlistId: Long, songIds: List<String>) {
         if (songIds.isEmpty()) return
         var nextPosition = maxPositionInPlaylist(playlistId) + 1
-        for (songId in songIds) {
-            insertPlaylistSongAtPosition(playlistId, songId, nextPosition++)
+        val items = songIds.map { songId ->
+            PlaylistSong(playlistId = playlistId, songId = songId, position = nextPosition++)
         }
+        insertPlaylistSongsBatch(items)
     }
 
     /**

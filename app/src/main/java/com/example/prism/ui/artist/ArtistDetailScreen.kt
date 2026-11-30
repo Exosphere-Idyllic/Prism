@@ -20,8 +20,11 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.paging.compose.LazyPagingItems
+import androidx.paging.compose.collectAsLazyPagingItems
 import com.example.prism.R
 import com.example.prism.data.entity.Song
+import com.example.prism.player.PlaybackQueueSource
 import com.example.prism.ui.components.DetailHeroHeader
 import com.example.prism.ui.components.DetailSongList
 import com.example.prism.ui.components.DetailTopBar
@@ -45,15 +48,14 @@ fun ArtistDetailScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val rawSongs by remember(artistName) { libraryViewModel.getSongsByArtist(artistName) }
-        .collectAsStateWithLifecycle(initialValue = emptyList())
-    val songs = remember(rawSongs) { rawSongs.toImmutableList() }
+    val lazySongs = remember(artistName) { libraryViewModel.getSongsByArtistPaging(artistName) }
+        .collectAsLazyPagingItems()
     val favoriteSongIds by libraryViewModel.favoriteSongIds.collectAsStateWithLifecycle()
     val currentSong by playbackViewModel.currentSong.collectAsStateWithLifecycle()
     val isPlaying by playbackViewModel.isPlayingState.collectAsStateWithLifecycle()
 
-    val onPlaySong = remember(songs, playbackViewModel) {
-        { song: Song -> playbackViewModel.playSong(song, songs) }
+    val onPlaySong = remember(artistName, playbackViewModel) {
+        { song: Song -> playbackViewModel.playSong(song, PlaybackQueueSource.Artist(artistName)) }
     }
     val onToggleFavorite = remember(libraryViewModel) {
         { song: Song -> libraryViewModel.toggleFavorite(song) }
@@ -61,7 +63,7 @@ fun ArtistDetailScreen(
 
     ArtistDetailContent(
         artistName = artistName,
-        songs = songs,
+        songs = lazySongs,
         currentSongId = currentSong?.id,
         isPlaying = isPlaying,
         favoriteSongIds = favoriteSongIds,
@@ -70,6 +72,70 @@ fun ArtistDetailScreen(
         onToggleFavorite = onToggleFavorite,
         modifier = modifier,
     )
+}
+
+@Composable
+fun ArtistDetailContent(
+    artistName: String,
+    songs: LazyPagingItems<Song>,
+    currentSongId: String?,
+    isPlaying: Boolean,
+    favoriteSongIds: ImmutableSet<String>,
+    onBack: () -> Unit,
+    onPlaySong: (Song) -> Unit,
+    onToggleFavorite: (Song) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val songCountText = pluralStringResource(R.plurals.songs_count, songs.itemCount, songs.itemCount)
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(brush = AppBackgroundBrush)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+        ) {
+            DetailTopBar(
+                title = artistName,
+                onBack = onBack
+            )
+
+            DetailSongList(
+                songs = songs,
+                currentSongId = currentSongId,
+                isPlaying = isPlaying,
+                favoriteSongIds = favoriteSongIds,
+                onSongSelected = onPlaySong,
+                onFavoriteToggle = onToggleFavorite,
+                headerContent = {
+                    DetailHeroHeader(
+                        title = artistName,
+                        subtitle = songCountText,
+                        artwork = {
+                            Box(
+                                modifier = Modifier
+                                    .size(100.dp)
+                                    .clip(CircleShape)
+                                    .background(AppAccentBg),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = artistName.take(1).uppercase(),
+                                    color = AppAccentSoft,
+                                    fontSize = 38.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    )
+                },
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
 }
 
 @Composable

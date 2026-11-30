@@ -48,4 +48,7 @@ interface EqualizerRepository {
 
     /** Aplica una transformación atómica y libre de carreras a la configuración actual. */
     suspend fun updateConfig(transform: (EqualizerConfig) -> EqualizerConfig)
+
+    /** Fuerza el guardado inmediato en disco de cualquier cambio pendiente del ecualizador. */
+    suspend fun flush() {}
 }

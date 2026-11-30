@@ -18,4 +18,5 @@ data class AlbumArtworkParams(
     val coverUri: String,
     val customCoverUri: String = "",
     val size: Int = 512,
+    val representativeMediaUri: String = "",
 )

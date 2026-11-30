@@ -1,6 +1,7 @@
 package com.example.prism.data.preferences
 
 import androidx.media3.common.Player
+import app.cash.turbine.test
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -49,5 +50,17 @@ class PlaybackPreferencesTest {
 
         preferences.setRepeatMode(Player.REPEAT_MODE_OFF)
         assertEquals(Player.REPEAT_MODE_OFF, preferences.getRepeatMode())
+    }
+
+    @Test
+    fun shuffleEnabledFlow_doesNotReEmitWhenOnlyRepeatModeChanges() = runTest {
+        preferences.shuffleEnabledFlow.test {
+            assertEquals(false, awaitItem())
+            preferences.setRepeatMode(Player.REPEAT_MODE_ALL)
+            expectNoEvents()
+            preferences.setShuffleEnabled(true)
+            assertEquals(true, awaitItem())
+            cancelAndIgnoreRemainingEvents()
+        }
     }
 }

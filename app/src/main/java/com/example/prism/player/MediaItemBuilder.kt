@@ -21,10 +21,7 @@ import com.example.prism.data.entity.Song
  */
 fun Song.toMediaItem(): MediaItem {
     val parsedArtworkUri: Uri? = when {
-        customArtworkUri.isNotEmpty() -> customArtworkUri.toUri()
-        artworkUri.isNotEmpty() -> artworkUri.toUri()
-        albumId > 0L -> ContentUris.withAppendedId(MediaStore.Audio.Albums.EXTERNAL_CONTENT_URI, albumId)
-        mediaUri.isNotEmpty() -> mediaUri.toUri()
+        customArtworkUri.startsWith("file://") -> customArtworkUri.toUri()
         else -> null
     }
 
@@ -32,8 +29,8 @@ fun Song.toMediaItem(): MediaItem {
         .setTitle(title)
         .setArtist(artist)
         .setAlbumTitle(album)
-        .setArtworkUri(parsedArtworkUri)
         .apply {
+            if (parsedArtworkUri != null) setArtworkUri(parsedArtworkUri)
             if (track > 0) setTrackNumber(track)
         }
         .build()

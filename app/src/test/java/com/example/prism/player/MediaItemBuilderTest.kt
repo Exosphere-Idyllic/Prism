@@ -54,7 +54,7 @@ class MediaItemBuilderTest {
     }
 
     @Test
-    fun buildMediaItem_fallsBackToAlbumIdUriWhenArtworkUriEmpty() {
+    fun buildMediaItem_omitsContentArtworkUriToAvoidMainThreadPermissionCheck() {
         val song = Song(
             id = "42",
             title = "Bohemian Rhapsody",
@@ -68,9 +68,8 @@ class MediaItemBuilderTest {
         )
 
         val mediaItem = song.toMediaItem()
-        val expectedUri = ContentUris.withAppendedId(MediaStore.Audio.Albums.EXTERNAL_CONTENT_URI, 7L).toString()
 
-        assertEquals(expectedUri, mediaItem.mediaMetadata.artworkUri.toString())
+        assertEquals(null, mediaItem.mediaMetadata.artworkUri)
     }
 
     @Test

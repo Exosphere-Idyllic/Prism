@@ -2,12 +2,14 @@ package com.example.prism
 
 import android.app.Application
 import android.content.Context
+import android.os.StrictMode
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
 import coil3.disk.DiskCache
 import coil3.memory.MemoryCache
 import com.example.prism.data.artwork.AlbumArtFetcher
 import com.example.prism.data.artwork.AlbumArtworkKeyer
+import com.example.prism.data.db.DatabaseMaintenance
 import com.example.prism.domain.repository.ScannerRepository
 import com.example.prism.data.artwork.SongArtworkKeyer
 import com.example.prism.core.di.appModule
@@ -15,7 +17,9 @@ import com.example.prism.BuildConfig
 import com.example.prism.core.util.DispatcherProvider
 import com.example.prism.core.util.StartupMetrics
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
+import com.example.prism.domain.repository.EqualizerRepository
 import okio.Path.Companion.toPath
 import org.koin.android.ext.android.get
 import org.koin.android.ext.koin.androidContext
@@ -35,6 +39,13 @@ class PrismApplication : Application(), SingletonImageLoader.Factory {
 
         if (BuildConfig.DEBUG) {
             Timber.plant(Timber.DebugTree())
+            StrictMode.setThreadPolicy(
+                StrictMode.ThreadPolicy.Builder()
+                    .detectDiskReads()
+                    .detectDiskWrites()
+                    .penaltyLog()
+                    .build(),
+            )
         }
 
         startKoin {
@@ -62,6 +73,14 @@ class PrismApplication : Application(), SingletonImageLoader.Factory {
                 }
             }
         })
+        processLifecycle.addObserver(object : DefaultLifecycleObserver {
+            override fun onStop(owner: LifecycleOwner) {
+                appScope.launch(dispatchers.io + NonCancellable) {
+                    get<EqualizerRepository>().flush()
+                    get<DatabaseMaintenance>().optimize()
+                }
+            }
+        })
         StartupMetrics.mark("scopes resolved")             // ← Phase 3
     }
 
@@ -71,24 +90,32 @@ class PrismApplication : Application(), SingletonImageLoader.Factory {
             .precision(coil3.size.Precision.INEXACT)
             .memoryCache {
                 MemoryCache.Builder()
-                    .maxSizePercent(context, 0.25) // 25% RAM for artwork to guarantee smooth scrolling
+                    .maxSizePercent(context, 0.20) // 20% RAM for artwork to balance smooth scrolling and low-RAM headroom
                     .build()
             }
             .diskCache {
-                DiskCache.Builder()
-                    .directory(
-                        context.cacheDir
-                            .resolve("coil_image_cache")
-                            .absolutePath
-                            .toPath()
+                val diskCacheDir = context.cacheDir.resolve("coil_image_cache").apply {
+                    if (!exists()) {
+                        mkdirs()
+                    }
+                }
+                if (BuildConfig.DEBUG && (!diskCacheDir.exists() || !diskCacheDir.canWrite())) {
+                    Timber.tag("PrismDiskCache").w(
+                        "Coil disk cache directory not writable: %s (exists=%s, canWrite=%s)",
+                        diskCacheDir.absolutePath,
+                        diskCacheDir.exists(),
+                        diskCacheDir.canWrite(),
                     )
+                }
+                DiskCache.Builder()
+                    .directory(diskCacheDir.absolutePath.toPath())
                     .maxSizeBytes(128L * 1024 * 1024) // 128 MB disk cache
                     .build()
             }
             // Limit concurrent fetcher coroutines so fast-fling scrolling doesn't saturate
             // Dispatchers.IO and starve the main thread. Coil's default is unbounded.
-            .fetcherCoroutineContext(kotlinx.coroutines.Dispatchers.IO.limitedParallelism(3))
-            .decoderCoroutineContext(kotlinx.coroutines.Dispatchers.Default.limitedParallelism(2))
+            .fetcherCoroutineContext(kotlinx.coroutines.Dispatchers.IO.limitedParallelism(10))
+            .decoderCoroutineContext(kotlinx.coroutines.Dispatchers.Default.limitedParallelism(4))
             .components {
                 add(coil3.network.okhttp.OkHttpNetworkFetcherFactory())
                 add(SongArtworkKeyer())

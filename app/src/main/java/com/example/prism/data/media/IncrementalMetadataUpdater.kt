@@ -2,24 +2,29 @@ package com.example.prism.data.media
 
 import androidx.room.withTransaction
 import com.example.prism.data.db.AppDatabase
+import com.example.prism.data.db.SongMetadataRef
 import com.example.prism.data.entity.Song
 import timber.log.Timber
 
 /**
  * Handles atomic synchronization of the Album and Artist materialized tables from the Song table.
  *
- * Employs native SQLite UPSERT queries (`INSERT ... ON CONFLICT DO UPDATE`) directly inside
- * the database engine, avoiding large heap allocations and guaranteeing that user-customized
- * cover URIs are never lost during full or incremental scans.
+ * Employs single-pass `GROUP BY` aggregations + Kotlin diff + batch `@Insert`/`@Update`
+ * (safe on API 24–29 where `ON CONFLICT DO UPDATE` is unsupported), avoiding large heap
+ * allocations and guaranteeing that user-customized cover URIs are never lost.
  */
 class IncrementalMetadataUpdater(private val database: AppDatabase) {
     private val albumDao = database.albumDao()
     private val artistDao = database.artistDao()
 
+    companion object {
+        private const val SQLITE_CHUNK_SIZE = 500
+    }
+
     suspend fun updateMetadata(
         toUpsert: List<Song>,
-        oldSongs: List<Song>,
-        songsToDelete: List<Song>,
+        oldSongRefs: List<SongMetadataRef>,
+        deletedSongRefs: List<SongMetadataRef>,
         isFullScan: Boolean,
     ) {
         try {
@@ -29,44 +34,49 @@ class IncrementalMetadataUpdater(private val database: AppDatabase) {
                     albumDao.deleteOrphans()
                     artistDao.deleteOrphans()
 
-                    // Atomically re-aggregate all albums and artists preserving user-customized covers
+                    // Re-aggregate all albums and artists in a single GROUP BY pass
                     albumDao.syncAllFromSongs()
                     artistDao.syncAllFromSongs()
                 } else {
-                    val affectedAlbumIds = mutableSetOf<Long>()
-                    val affectedArtistNames = mutableSetOf<String>()
+                    val affectedAlbumIds = HashSet<Long>(toUpsert.size + oldSongRefs.size + deletedSongRefs.size)
+                    val affectedArtistNames = HashSet<String>(toUpsert.size + oldSongRefs.size + deletedSongRefs.size)
 
                     toUpsert.forEach {
                         affectedAlbumIds.add(it.albumId)
                         affectedArtistNames.add(it.artist)
                     }
-                    oldSongs.forEach {
+                    oldSongRefs.forEach {
                         affectedAlbumIds.add(it.albumId)
                         affectedArtistNames.add(it.artist)
                     }
-                    songsToDelete.forEach {
+                    deletedSongRefs.forEach {
                         affectedAlbumIds.add(it.albumId)
                         affectedArtistNames.add(it.artist)
                     }
 
                     if (affectedAlbumIds.isEmpty() && affectedArtistNames.isEmpty()) return@withTransaction
 
-                    // Re-sync affected albums and artists in batches to respect SQLite bind limits
+                    // Re-sync affected albums and artists in chunks to respect SQLite bind limits
                     if (affectedAlbumIds.isNotEmpty()) {
-                        affectedAlbumIds.chunked(200).forEach { chunk ->
+                        affectedAlbumIds.chunked(SQLITE_CHUNK_SIZE).forEach { chunk ->
                             albumDao.syncFromSongsForIds(chunk)
                         }
                     }
 
                     if (affectedArtistNames.isNotEmpty()) {
-                        affectedArtistNames.chunked(200).forEach { chunk ->
+                        affectedArtistNames.chunked(SQLITE_CHUNK_SIZE).forEach { chunk ->
                             artistDao.syncFromSongsForNames(chunk)
                         }
                     }
 
-                    if (songsToDelete.isNotEmpty() || oldSongs.isNotEmpty()) {
-                        albumDao.deleteOrphans()
-                        artistDao.deleteOrphans()
+                    // Targeted orphan cleanup scoped to affected IDs/names — avoids full-table scans
+                    if (deletedSongRefs.isNotEmpty() || oldSongRefs.isNotEmpty()) {
+                        affectedAlbumIds.chunked(SQLITE_CHUNK_SIZE).forEach { chunk ->
+                            albumDao.deleteOrphansForIds(chunk)
+                        }
+                        affectedArtistNames.chunked(SQLITE_CHUNK_SIZE).forEach { chunk ->
+                            artistDao.deleteOrphansForNames(chunk)
+                        }
                     }
                 }
             }

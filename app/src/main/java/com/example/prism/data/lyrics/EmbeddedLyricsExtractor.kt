@@ -17,7 +17,7 @@ import java.nio.charset.StandardCharsets
  */
 object EmbeddedLyricsExtractor {
 
-    private const val MAX_TAG_HEADER_SEARCH_BYTES = 1024 * 1024 // 1 MB stream walk budget (zero large allocation)
+    private const val MAX_TAG_HEADER_SEARCH_BYTES = 8 * 1024 * 1024 // 8 MB stream walk budget (large APIC covers are skipped without allocation)
     private const val MAX_LYRIC_FRAME_BYTES = 256 * 1024 // Cap single USLT/SYLT frame at 256 KB
 
     fun extract(context: Context, mediaUriString: String): LyricsContent? {
@@ -42,6 +42,17 @@ object EmbeddedLyricsExtractor {
         }
 
         val majorVersion = header[3].toInt() and 0xFF
+        if (majorVersion != 3 && majorVersion != 4) return null
+
+        val headerFlags = header[5].toInt() and 0xFF
+        val hasUnsyncFlag = (headerFlags and 0x80) != 0
+        val hasExtendedHeader = (headerFlags and 0x40) != 0
+        // ID3v2.3 whole-tag unsynchronization shifts raw frame boundaries across the stream.
+        if (majorVersion == 3 && hasUnsyncFlag) {
+            Timber.d("Skipping ID3v2.3 tag with whole-tag unsynchronization flag")
+            return null
+        }
+
         val tagSize = decodeSyncSafeInt(header, 6)
         if (tagSize <= 0) return null
 
@@ -49,8 +60,26 @@ object EmbeddedLyricsExtractor {
         val frameHeader = ByteArray(10)
         var consumed = 0
 
+        if (hasExtendedHeader) {
+            val extSizeBytes = ByteArray(4)
+            if (consumed + 4 > searchLimit || !readFully(stream, extSizeBytes, 4)) return null
+            consumed += 4
+            val bytesToSkip = if (majorVersion >= 4) {
+                // ID3v2.4 extended header size (syncsafe) includes its own 4 size bytes (min 6).
+                val totalExtSize = decodeSyncSafeInt(extSizeBytes, 0)
+                if (totalExtSize < 6) return null
+                totalExtSize - 4
+            } else {
+                // ID3v2.3 extended header size excludes the 4 size bytes.
+                decode32BitInt(extSizeBytes, 0)
+            }
+            if (bytesToSkip < 0 || consumed + bytesToSkip > searchLimit) return null
+            if (bytesToSkip > 0 && !skipExactly(stream, bytesToSkip.toLong())) return null
+            consumed += bytesToSkip
+        }
+
         // Walk frame headers sequentially (10 bytes each) and skip non-lyric frames (such as large
-        // embedded APIC album art) directly in the stream without allocating a 512 KB buffer on heap.
+        // embedded APIC album art) directly in the stream without allocating a buffer on heap.
         while (consumed + 10 <= searchLimit) {
             if (!readFully(stream, frameHeader, 10)) break
             consumed += 10
@@ -75,19 +104,32 @@ object EmbeddedLyricsExtractor {
                 frameHeader[2] == 'L'.code.toByte() &&
                 frameHeader[3] == 'T'.code.toByte()
 
-            if ((isUslt || isSylt) && frameSize <= MAX_LYRIC_FRAME_BYTES) {
+            val frameFlagsLow = frameHeader[9].toInt() and 0xFF
+            val isCompressedOrEncrypted = if (majorVersion >= 4) {
+                (frameFlagsLow and 0x0C) != 0 // 0x08 compression, 0x04 encryption
+            } else {
+                (frameFlagsLow and 0xC0) != 0 // 0x80 compression, 0x40 encryption
+            }
+
+            if ((isUslt || isSylt) && !isCompressedOrEncrypted && frameSize <= MAX_LYRIC_FRAME_BYTES) {
                 val frameBytes = ByteArray(frameSize)
                 if (!readFully(stream, frameBytes, frameSize)) break
                 consumed += frameSize
 
+                val normalizedBytes = normalizeFramePayload(
+                    raw = frameBytes,
+                    majorVersion = majorVersion,
+                    frameFlagsLow = frameFlagsLow,
+                ) ?: continue
+
                 if (isUslt) {
-                    val lyricsText = parseUsltFrame(frameBytes, 0, frameSize)
+                    val lyricsText = parseUsltFrame(normalizedBytes, 0, normalizedBytes.size)
                     if (!lyricsText.isNullOrBlank()) {
                         val parsed = LrcParser.parse(lyricsText, source = LyricsSource.EMBEDDED)
                         if (parsed.lines.isNotEmpty()) return parsed
                     }
                 } else {
-                    val syltLyrics = parseSyltFrame(frameBytes, 0, frameSize)
+                    val syltLyrics = parseSyltFrame(normalizedBytes, 0, normalizedBytes.size)
                     if (syltLyrics != null && syltLyrics.lines.isNotEmpty()) {
                         return syltLyrics
                     }
@@ -99,6 +141,39 @@ object EmbeddedLyricsExtractor {
         }
 
         return null
+    }
+
+    private fun normalizeFramePayload(
+        raw: ByteArray,
+        majorVersion: Int,
+        frameFlagsLow: Int,
+    ): ByteArray? {
+        if (majorVersion < 4) return raw
+        val hasDataLengthIndicator = (frameFlagsLow and 0x01) != 0
+        val hasPerFrameUnsync = (frameFlagsLow and 0x02) != 0
+        val startOffset = if (hasDataLengthIndicator) {
+            if (raw.size <= 4) return null
+            4
+        } else 0
+        val sliced = if (startOffset == 0) raw else raw.copyOfRange(startOffset, raw.size)
+        return if (hasPerFrameUnsync) deUnsync(sliced) else sliced
+    }
+
+    /** Reverses ID3v2 unsynchronization (`0xFF 0x00` -> `0xFF`). */
+    private fun deUnsync(data: ByteArray): ByteArray {
+        val out = ByteArray(data.size)
+        var writeIdx = 0
+        var i = 0
+        while (i < data.size) {
+            val b = data[i]
+            out[writeIdx++] = b
+            if ((b.toInt() and 0xFF) == 0xFF && i + 1 < data.size && data[i + 1] == 0.toByte()) {
+                i += 2
+            } else {
+                i++
+            }
+        }
+        return if (writeIdx == data.size) out else out.copyOf(writeIdx)
     }
 
     private fun readFully(stream: InputStream, target: ByteArray, length: Int): Boolean {

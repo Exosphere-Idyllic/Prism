@@ -4,11 +4,15 @@ import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import timber.log.Timber
+import java.io.IOException
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "music_repository_prefs")
 
@@ -16,9 +20,19 @@ class ScanPreferences(private val context: Context) {
     private val lastScanKey = longPreferencesKey("last_scan_timestamp")
     private val lastFullReconcileKey = longPreferencesKey("last_full_reconcile_timestamp")
 
+    private val safePrefsFlow: Flow<Preferences> = context.dataStore.data
+        .catch { exception ->
+            if (exception is IOException) {
+                Timber.e(exception, "Error reading scan preferences from DataStore")
+                emit(emptyPreferences())
+            } else {
+                throw exception
+            }
+        }
+
     suspend fun getLastScanTimestamp(): Long {
         return try {
-            context.dataStore.data.map { it[lastScanKey] ?: 0L }.first()
+            safePrefsFlow.map { it[lastScanKey] ?: 0L }.first()
         } catch (_: Exception) {
             0L
         }
@@ -39,7 +53,7 @@ class ScanPreferences(private val context: Context) {
      */
     suspend fun getLastFullReconcileTimestamp(): Long {
         return try {
-            context.dataStore.data.map { it[lastFullReconcileKey] ?: 0L }.first()
+            safePrefsFlow.map { it[lastFullReconcileKey] ?: 0L }.first()
         } catch (_: Exception) {
             0L
         }

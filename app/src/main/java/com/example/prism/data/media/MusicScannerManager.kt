@@ -3,6 +3,7 @@ package com.example.prism.data.media
 import android.app.Application
 import com.example.prism.core.util.DefaultDispatcherProvider
 import com.example.prism.core.util.DispatcherProvider
+import com.example.prism.data.artwork.ArtworkStorage
 import com.example.prism.data.db.AppDatabase
 import com.example.prism.domain.repository.ScannerRepository
 import kotlinx.coroutines.CoroutineScope
@@ -23,6 +24,7 @@ class MusicScannerManager(
     private val database: AppDatabase,
     private val dispatchers: DispatcherProvider = DefaultDispatcherProvider(),
     private val scanPreferences: ScanPreferences = ScanPreferences(app),
+    private val artworkStorage: ArtworkStorage = ArtworkStorage(dispatchers),
 ) : ScannerRepository {
 
     override val totalSongsCount: StateFlow<Int> = database.songDao()
@@ -36,6 +38,7 @@ class MusicScannerManager(
         database = database,
         dispatchers = dispatchers,
         scanPreferences = scanPreferences,
+        artworkStorage = artworkStorage,
         onScanChanged = { _, _, _ ->
             // NO-OP intencional.
             // La caché negativa se invalida por:

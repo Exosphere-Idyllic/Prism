@@ -6,6 +6,7 @@ import com.example.prism.core.util.DispatcherProvider
 import com.example.prism.data.entity.Song
 import com.example.prism.data.preferences.PlaybackPreferences
 import com.example.prism.domain.repository.LibraryRepository
+import com.example.prism.domain.repository.PlaylistRepository
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.mockk
@@ -42,6 +43,7 @@ class PlaybackManagerTest {
     }
 
     private val repository: LibraryRepository = mockk(relaxed = true)
+    private val playlistRepository: PlaylistRepository = mockk(relaxed = true)
     private val preferences: PlaybackPreferences = mockk(relaxed = true) {
         coEvery { getShuffleEnabled() } returns false
         coEvery { getRepeatMode() } returns Player.REPEAT_MODE_OFF
@@ -72,6 +74,7 @@ class PlaybackManagerTest {
         playbackManager = PlaybackManagerImpl(
             app = app,
             repository = repository,
+            playlistRepository = playlistRepository,
             preferences = preferences,
             dispatchers = testDispatcherProvider,
             scope = testScope

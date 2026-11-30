@@ -4,18 +4,10 @@ import coil3.key.Keyer
 import coil3.request.Options
 
 /**
- * Coil [Keyer] for [SongArtworkParams] — enables disk caching for song artwork.
- *
- * Without a Keyer, Coil cannot map custom data types to a cache key, so the
- * disk cache is never written to or read from, causing every artwork fetch to
- * hit the [AlbumArtFetcher] (and potentially JNI / MediaMetadataRetriever)
- * from scratch on every scroll.
+ * Coil [Keyer] for [SongArtworkParams] — enables memory caching for song artwork.
  */
 class SongArtworkKeyer : Keyer<SongArtworkParams> {
     override fun key(data: SongArtworkParams, options: Options): String {
-        // Use hashCode() for URI fields to keep disk-cache key lengths compact.
-        // This matches the pattern used in AlbumArtFetcher.negativeCacheKey().
-        // Size is excluded so all components (list, mini player, full player) share the same disk cache entry.
         val customPart = if (data.song.customArtworkUri.isNotEmpty())
             "_c${data.song.customArtworkUri.hashCode()}" else ""
         val artPart = if (data.song.artworkUri.isNotEmpty())

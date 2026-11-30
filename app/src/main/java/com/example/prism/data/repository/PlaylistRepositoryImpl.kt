@@ -1,5 +1,8 @@
 package com.example.prism.data.repository
 
+import androidx.paging.Pager
+import androidx.paging.PagingConfig
+import androidx.paging.PagingData
 import androidx.room.withTransaction
 import com.example.prism.core.util.DispatcherProvider
 import com.example.prism.data.db.AppDatabase
@@ -8,6 +11,7 @@ import com.example.prism.data.entity.Song
 import com.example.prism.domain.model.PlaylistWithCount
 import com.example.prism.domain.repository.PlaylistRepository
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 
@@ -18,6 +22,14 @@ class PlaylistRepositoryImpl(
 
     companion object {
         const val FAVORITES_PLAYLIST_NAME = PlaylistRepository.FAVORITES_PLAYLIST_NAME
+
+        private val PAGING_CONFIG = PagingConfig(
+            pageSize = 40,
+            initialLoadSize = 40,
+            prefetchDistance = 25,
+            maxSize = 400,
+            enablePlaceholders = false,
+        )
     }
 
     private val playlistDao = database.playlistDao()
@@ -26,7 +38,9 @@ class PlaylistRepositoryImpl(
         playlistDao.getAllPlaylistsWithCounts()
 
     override fun getFavoriteSongIds(): Flow<Set<String>> =
-        playlistDao.getPlaylistSongIdsFlow(PlaylistRepository.FAVORITES_PLAYLIST_NAME).map { it.toSet() }
+        playlistDao.getPlaylistSongIdsFlow(PlaylistRepository.FAVORITES_PLAYLIST_NAME)
+            .map { it.toSet() }
+            .flowOn(dispatchers.default)
 
     /**
      * Toggles favorite status for [song].
@@ -85,6 +99,20 @@ class PlaylistRepositoryImpl(
 
     override fun getSongsForPlaylist(id: Long): Flow<List<Song>> =
         playlistDao.getSongsForPlaylist(id)
+
+    /** Paging source for [PlaylistDetailScreen] — streams songs in position order. */
+    override fun getSongsForPlaylistPaging(id: Long): Flow<PagingData<Song>> =
+        Pager(config = PAGING_CONFIG) {
+            playlistDao.getSongsForPlaylistPaging(id)
+        }.flow
+
+    /**
+     * Returns all song IDs for a playlist in position order without loading full Song rows.
+     * Used by [PlaybackManager] to build a playlist-scoped queue.
+     */
+    override suspend fun getSongIdsByPlaylistId(id: Long): List<String> = withContext(dispatchers.io) {
+        playlistDao.getSongIdsByPlaylistId(id)
+    }
 }
 
 fun isFavoritesPlaylist(name: String): Boolean =

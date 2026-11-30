@@ -8,6 +8,7 @@ import com.example.prism.data.db.AppDatabase
 import com.example.prism.data.entity.Song
 import com.example.prism.data.lyrics.EmbeddedLyricsExtractor
 import com.example.prism.data.lyrics.LrcParser
+import com.example.prism.data.lyrics.LyricsStorage
 import com.example.prism.domain.model.LyricsContent
 import com.example.prism.domain.model.LyricsSource
 import com.example.prism.domain.model.SongLyrics
@@ -15,7 +16,11 @@ import com.example.prism.domain.repository.LyricsRepository
 import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
 import timber.log.Timber
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
+import java.nio.charset.StandardCharsets
+import java.util.Collections
 
 /**
  * Implementation of [LyricsRepository] handling lyrics resolution from
@@ -28,30 +33,78 @@ class LyricsRepositoryImpl(
     private val dispatchers: DispatcherProvider,
 ) : LyricsRepository {
 
+    companion object {
+        internal const val MAX_LRC_BYTES = 512 * 1024L // 512 KB cap to guard against OOM on huge files
+        private const val MAX_CACHE_ENTRIES = 32
+    }
+
+    private data class LyricsCacheKey(
+        val songId: String,
+        val dateModified: Long,
+        val customLyricsUri: String,
+        val mediaUri: String,
+        val title: String,
+    )
+
     private val context = context.applicationContext
     private val songDao = database.songDao()
 
-    override suspend fun getLyrics(song: Song): SongLyrics = withContext(dispatchers.io) {
-        val lrcDeferred = async { resolveLrcLyrics(song) }
-        val embeddedDeferred = async { resolveEmbeddedLyrics(song) }
-        val lrcLyrics = lrcDeferred.await()
-        val embeddedLyrics = embeddedDeferred.await()
-
-        SongLyrics(
-            songId = song.id,
-            embeddedLyrics = embeddedLyrics,
-            lrcLyrics = lrcLyrics,
-            selectedSource = when {
-                lrcLyrics != null -> LyricsSource.LRC_FILE
-                embeddedLyrics != null -> LyricsSource.EMBEDDED
-                else -> null
-            },
+    private val lyricsCache: MutableMap<LyricsCacheKey, SongLyrics> =
+        Collections.synchronizedMap(
+            object : LinkedHashMap<LyricsCacheKey, SongLyrics>(MAX_CACHE_ENTRIES, 0.75f, true) {
+                override fun removeEldestEntry(
+                    eldest: MutableMap.MutableEntry<LyricsCacheKey, SongLyrics>?
+                ): Boolean = size > MAX_CACHE_ENTRIES
+            }
         )
+
+    override suspend fun getLyrics(song: Song): SongLyrics {
+        val key = cacheKeyFor(song)
+        lyricsCache[key]?.let { return it }
+
+        val resolved = withContext(dispatchers.io) {
+            val lrcDeferred = async { resolveLrcLyrics(song) }
+            val embeddedDeferred = async { resolveEmbeddedLyrics(song) }
+            val lrcLyrics = lrcDeferred.await()
+            val embeddedLyrics = embeddedDeferred.await()
+
+            SongLyrics(
+                songId = song.id,
+                embeddedLyrics = embeddedLyrics,
+                lrcLyrics = lrcLyrics,
+                selectedSource = when {
+                    lrcLyrics != null -> LyricsSource.LRC_FILE
+                    embeddedLyrics != null -> LyricsSource.EMBEDDED
+                    else -> null
+                },
+            )
+        }
+
+        lyricsCache[key] = resolved
+        return resolved
     }
 
-    override suspend fun setCustomLyricsUri(songId: String, lyricsUri: String) = withContext(dispatchers.io) {
-        songDao.updateCustomLyricsUri(songId, lyricsUri)
+    override suspend fun setCustomLyricsUri(songId: String, lyricsUri: String) {
+        withContext(dispatchers.io) {
+            val oldUri = songDao.getSongByIdSync(songId)?.customLyricsUri
+            val normalizedUri = LyricsStorage.normalizeAndValidateCustomUri(context, lyricsUri)
+            songDao.updateCustomLyricsUri(songId, normalizedUri)
+            if (!oldUri.isNullOrEmpty() && oldUri != normalizedUri) {
+                LyricsStorage.deleteIfInternalFile(context, oldUri)
+            }
+            synchronized(lyricsCache) {
+                lyricsCache.keys.removeAll { it.songId == songId }
+            }
+        }
     }
+
+    private fun cacheKeyFor(song: Song) = LyricsCacheKey(
+        songId = song.id,
+        dateModified = song.dateModified,
+        customLyricsUri = song.customLyricsUri,
+        mediaUri = song.mediaUri,
+        title = song.title,
+    )
 
     private fun resolveLrcLyrics(song: Song): LyricsContent? {
         // 1. User-selected custom lyrics URI (highest priority for LRC)
@@ -59,9 +112,11 @@ class LyricsRepositoryImpl(
             try {
                 val uri = song.customLyricsUri.toUri()
                 context.contentResolver.openInputStream(uri)?.use { stream ->
-                    val text = stream.bufferedReader().use { it.readText() }
-                    val parsed = LrcParser.parse(text, LyricsSource.LRC_FILE)
-                    if (parsed.lines.isNotEmpty()) return parsed
+                    val text = readStreamBounded(stream, MAX_LRC_BYTES)
+                    if (text != null) {
+                        val parsed = LrcParser.parse(text, LyricsSource.LRC_FILE)
+                        if (parsed.lines.isNotEmpty()) return parsed
+                    }
                 }
             } catch (e: Exception) {
                 Timber.w(e, "Failed to read custom lyrics URI: %s", song.customLyricsUri)
@@ -113,19 +168,13 @@ class LyricsRepositoryImpl(
                 // Check same name with .lrc extension: song.mp3 -> song.lrc
                 val dotIndex = filePath.lastIndexOf('.')
                 val lrcPath = if (dotIndex != -1) filePath.substring(0, dotIndex) + ".lrc" else "$filePath.lrc"
-                val lrcFile = File(lrcPath)
-                if (lrcFile.exists() && lrcFile.canRead()) {
-                    return lrcFile.readText()
-                }
+                readBoundedFileText(File(lrcPath))?.let { return it }
 
                 // Check directory for file matching song title: <title>.lrc
                 val parent = mediaFile.parentFile
                 if (parent != null && parent.exists()) {
                     val safeTitle = song.title.replace(Regex("[\\\\/:*?\"<>|]"), "_")
-                    val titleLrc = File(parent, "$safeTitle.lrc")
-                    if (titleLrc.exists() && titleLrc.canRead()) {
-                        return titleLrc.readText()
-                    }
+                    readBoundedFileText(File(parent, "$safeTitle.lrc"))?.let { return it }
                 }
             }
             null
@@ -133,5 +182,31 @@ class LyricsRepositoryImpl(
             Timber.d(e, "Failed to resolve sidecar .lrc for %s", song.title)
             null
         }
+    }
+
+    private fun readBoundedFileText(file: File): String? {
+        if (!file.exists() || !file.isFile || !file.canRead()) return null
+        if (file.length() > MAX_LRC_BYTES) {
+            Timber.w("Skipping oversized LRC file (%d bytes): %s", file.length(), file.name)
+            return null
+        }
+        return file.readText()
+    }
+
+    private fun readStreamBounded(stream: InputStream, maxBytes: Long): String? {
+        val out = ByteArrayOutputStream()
+        val buffer = ByteArray(8192)
+        var total = 0L
+        while (true) {
+            val read = stream.read(buffer)
+            if (read == -1) break
+            total += read
+            if (total > maxBytes) {
+                Timber.w("Skipping oversized LRC stream (> %d bytes)", maxBytes)
+                return null
+            }
+            out.write(buffer, 0, read)
+        }
+        return out.toString(StandardCharsets.UTF_8.name())
     }
 }

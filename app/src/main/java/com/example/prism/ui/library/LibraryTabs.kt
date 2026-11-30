@@ -64,6 +64,7 @@ fun AlbumGridItem(
                 albumId = album.id,
                 coverUri = album.coverPath,
                 customCoverUri = album.customCoverUri,
+                representativeMediaUri = album.representativeMediaUri,
                 contentDescription = null,
                 size = 256,
                 defaultCoverPainters = defaultCoverPainters,

@@ -1,5 +1,6 @@
 package com.example.prism.domain.repository
 
+import androidx.paging.PagingData
 import com.example.prism.domain.model.PlaylistWithCount
 import com.example.prism.data.entity.Song
 import kotlinx.coroutines.flow.Flow
@@ -21,4 +22,6 @@ interface PlaylistRepository {
     suspend fun addSongsToPlaylist(playlistId: Long, songIds: List<String>)
     suspend fun removeSongFromPlaylist(playlistId: Long, songId: String)
     fun getSongsForPlaylist(id: Long): Flow<List<Song>>
+    fun getSongsForPlaylistPaging(id: Long): Flow<PagingData<Song>>
+    suspend fun getSongIdsByPlaylistId(id: Long): List<String>
 }

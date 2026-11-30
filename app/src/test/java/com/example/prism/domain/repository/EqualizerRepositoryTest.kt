@@ -12,9 +12,13 @@ import io.mockk.mockk
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
@@ -47,7 +51,7 @@ class EqualizerRepositoryTest {
         coEvery { mockPreferences.equalizerConfigFlow } returns flowOf(EqualizerConfig())
         repository = EqualizerRepositoryImpl(
             preferences = mockPreferences,
-            scope = testScope,
+            scope = testScope.backgroundScope,
             dispatchers = testDispatcherProvider,
         )
         testScope.advanceUntilIdle()
@@ -72,6 +76,8 @@ class EqualizerRepositoryTest {
     @Test
     fun setEnabled_updatesStateAndSavesToPreferences() = testScope.runTest {
         repository.setEnabled(true)
+        // flush() bypasses the debounce and persists synchronously.
+        repository.flush()
         advanceUntilIdle()
 
         assertTrue(repository.equalizerConfig.value.enabled)
@@ -143,5 +149,67 @@ class EqualizerRepositoryTest {
         assertEquals(0f, resetConfig.preampDb, 0.001f)
         assertEquals("Flat", resetConfig.selectedPreset)
         assertTrue(resetConfig.bands.all { it.gainDb == 0f })
+    }
+
+    @Test
+    fun mutationBeforeInitialLoadCompletes_preservesSavedConfigInsteadOfOverwritingWithDefaults() = testScope.runTest {
+        val savedBands = EqualizerConfig.defaultBands().mapIndexed { index, band ->
+            if (index == 0) band.copy(gainDb = 6.0f) else band
+        }
+        val savedConfig = EqualizerConfig(
+            enabled = true,
+            preampDb = -5.0f,
+            selectedPreset = "Custom",
+            bands = savedBands,
+        )
+        val slowPrefs = mockk<EqualizerPreferences>(relaxed = true)
+        coEvery { slowPrefs.equalizerConfigFlow } returns flow {
+            delay(50)
+            emit(savedConfig)
+        }
+
+        val freshRepo = EqualizerRepositoryImpl(
+            preferences = slowPrefs,
+            scope = testScope.backgroundScope,
+            dispatchers = testDispatcherProvider,
+        )
+
+        // User drags preamp slider immediately before initial DataStore load completes
+        val mutationJob = launch { freshRepo.setPreamp(-2.0f) }
+        // Advance: 50 ms to let the slow load emit + 400 ms for the debounce window.
+        advanceTimeBy(500)
+        advanceUntilIdle()
+        mutationJob.join()
+
+        val finalConfig = freshRepo.equalizerConfig.value
+        assertTrue(finalConfig.enabled)
+        assertEquals(-2.0f, finalConfig.preampDb, 0.001f)
+        assertEquals(6.0f, finalConfig.bands[0].gainDb, 0.001f)
+        coVerify(exactly = 1) {
+            slowPrefs.saveEqualizerConfig(match { it.enabled && it.preampDb == -2.0f && it.bands[0].gainDb == 6.0f })
+        }
+    }
+
+    @Test
+    fun rapidPreampUpdates_areCoalescedIntoSingleDataStoreWrite() = testScope.runTest {
+        for (step in 1..10) {
+            repository.setPreamp(step * 0.5f)
+            delay(50)
+        }
+        // Last update at t=450ms; debounce fires at t=750ms. Advance past it.
+        advanceTimeBy(400)
+        advanceUntilIdle()
+
+        assertEquals(5.0f, repository.equalizerConfig.value.preampDb, 0.001f)
+        coVerify(exactly = 1) { mockPreferences.saveEqualizerConfig(match { it.preampDb == 5.0f }) }
+    }
+
+    @Test
+    fun flush_persistsPendingChangeImmediatelyWithoutWaitingForDebounce() = testScope.runTest {
+        repository.setPreamp(4.25f)
+        // Flush immediately before the 300ms debounce window elapses
+        repository.flush()
+
+        coVerify(exactly = 1) { mockPreferences.saveEqualizerConfig(match { it.preampDb == 4.25f }) }
     }
 }

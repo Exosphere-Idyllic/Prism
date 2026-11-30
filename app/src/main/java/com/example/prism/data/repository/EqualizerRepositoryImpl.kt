@@ -7,17 +7,24 @@ import com.example.prism.domain.model.equalizer.EqualizerConfig
 import com.example.prism.domain.model.equalizer.EqualizerMode
 import com.example.prism.domain.model.equalizer.EqualizerPresets
 import com.example.prism.domain.repository.EqualizerRepository
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.time.Duration.Companion.milliseconds
 
 class EqualizerRepositoryImpl(
     private val preferences: EqualizerPreferences,
@@ -25,15 +32,23 @@ class EqualizerRepositoryImpl(
     private val dispatchers: DispatcherProvider,
 ) : EqualizerRepository {
 
+    companion object {
+        private const val SAVE_DEBOUNCE_MS = 300L
+    }
+
     private val saveMutex = Mutex()
+    private val initialLoad = CompletableDeferred<Unit>()
     private val _equalizerConfig = MutableStateFlow(EqualizerConfig())
     override val equalizerConfig: StateFlow<EqualizerConfig> = _equalizerConfig.asStateFlow()
 
-    @Volatile
-    private var hasLocalMutation = false
+    private val saveSignal = MutableSharedFlow<Unit>(
+        extraBufferCapacity = 1,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    private val hasPendingSave = AtomicBoolean(false)
 
     init {
-        scope.launch(dispatchers.io) {
+        val loadJob = scope.launch(dispatchers.io) {
             // One-shot initial load from DataStore avoids a feedback loop where each
             // saveEqualizerConfig() triggers a fresh JSON deserialization from DataStore.
             val initial = try {
@@ -41,11 +56,20 @@ class EqualizerRepositoryImpl(
             } catch (_: Exception) {
                 null
             }
-            if (initial != null && !hasLocalMutation) {
-                _equalizerConfig.update { current ->
-                    if (!hasLocalMutation && initial != current) initial else current
-                }
+            if (initial != null) {
+                _equalizerConfig.value = initial
             }
+        }
+        // Always complete even if scope is cancelled before launch runs, so updateConfig never hangs.
+        loadJob.invokeOnCompletion { initialLoad.complete(Unit) }
+
+        scope.launch(dispatchers.io) {
+            @OptIn(FlowPreview::class)
+            saveSignal
+                .debounce(SAVE_DEBOUNCE_MS.milliseconds)
+                .collectLatest {
+                    persistPending()
+                }
         }
     }
 
@@ -122,11 +146,23 @@ class EqualizerRepositoryImpl(
     }
 
     override suspend fun updateConfig(transform: (EqualizerConfig) -> EqualizerConfig) {
-        hasLocalMutation = true
-        val newConfig = _equalizerConfig.updateAndGet(transform)
+        initialLoad.await()
+        _equalizerConfig.update(transform)
+        hasPendingSave.set(true)
+        saveSignal.tryEmit(Unit)
+    }
+
+    override suspend fun flush() {
+        initialLoad.await()
+        persistPending()
+    }
+
+    private suspend fun persistPending() {
         withContext(dispatchers.io) {
             saveMutex.withLock {
-                preferences.saveEqualizerConfig(newConfig)
+                if (hasPendingSave.getAndSet(false)) {
+                    preferences.saveEqualizerConfig(_equalizerConfig.value)
+                }
             }
         }
     }

@@ -93,11 +93,12 @@ fun SongList(
     val defaultCoverPainters = rememberDefaultCoverPainters()
     val itemLabels = rememberSongListItemLabels()
 
-    SongArtworkPrefetchEffect(
-        listState = listState,
-        itemCount = songs.itemCount,
-        songAt = { index -> songs.peek(index) },
-    )
+    // SongArtworkPrefetchEffect(
+    //     listState = listState,
+    //     itemCount = songs.itemCount,
+    //     songAt = { index -> songs.peek(index) },
+    //     size = 100,
+    // )
 
     val currentSongId = currentSong?.id
 
@@ -165,7 +166,7 @@ fun SongListItem(
         SongArtwork(
             song = song,
             contentDescription = labels.albumArtDesc,
-            size = 160,
+            size = 100,
             crossfade = false,
             defaultCoverPainters = defaultCoverPainters,
             modifier = Modifier

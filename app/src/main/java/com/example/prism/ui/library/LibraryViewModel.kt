@@ -7,6 +7,7 @@ import androidx.paging.cachedIn
 import com.example.prism.core.util.DefaultDispatcherProvider
 import com.example.prism.core.util.DispatcherProvider
 import com.example.prism.data.entity.Album
+import com.example.prism.data.entity.Artist
 import com.example.prism.data.entity.Song
 import com.example.prism.domain.repository.LibraryRepository
 import com.example.prism.domain.repository.PlaylistRepository
@@ -25,6 +26,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -50,6 +52,8 @@ class LibraryViewModel(
 
     private fun searchDebounce(query: String): Long = if (query.isEmpty()) 0L else 300L
 
+    // ── Songs (Paging 3) ─────────────────────────────────────────────────────
+
     @OptIn(ExperimentalCoroutinesApi::class, kotlinx.coroutines.FlowPreview::class)
     val songsFlow: Flow<PagingData<Song>> = _searchQuery
         .debounce(::searchDebounce)
@@ -58,36 +62,45 @@ class LibraryViewModel(
         }
         .cachedIn(viewModelScope)
 
-    // SharingStarted.WhileSubscribed(5_000) keeps the query alive for 5s after the tab
-    // is unselected. This is enough to cover a quick tab switch without triggering a fresh
-    // Room query or loading flash, while releasing Room observer resources sooner than the
-    // previous 30 s timeout — reducing idle CPU and memory overhead.
+    // ── Albums (Paging 3) ────────────────────────────────────────────────────
+
+    /**
+     * Albums as a [PagingData] stream for [AlbumsTab].
+     * Replaces the former [StateFlow<ImmutableList<Album>>] to handle libraries with
+     * thousands of albums without loading all into memory at once.
+     */
     @OptIn(ExperimentalCoroutinesApi::class, kotlinx.coroutines.FlowPreview::class)
-    val albumsFlow = _searchQuery
+    val albumsPagingFlow: Flow<PagingData<Album>> = _searchQuery
         .debounce(::searchDebounce)
         .flatMapLatest { query ->
-            libraryRepository.getAlbumsFlow(query)
+            libraryRepository.getAlbumsPagingFlow(query)
         }
-        .map { it.toImmutableList() }
-        .distinctUntilChanged()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), persistentListOf())
+        .cachedIn(viewModelScope)
 
+    // ── Artists (Paging 3) ───────────────────────────────────────────────────
+
+    /**
+     * Artists as a [PagingData] stream for [ArtistsTab].
+     */
     @OptIn(ExperimentalCoroutinesApi::class, kotlinx.coroutines.FlowPreview::class)
-    val artistsFlow = _searchQuery
+    val artistsPagingFlow: Flow<PagingData<Artist>> = _searchQuery
         .debounce(::searchDebounce)
         .flatMapLatest { query ->
-            libraryRepository.getArtistsFlow(query)
+            libraryRepository.getArtistsPagingFlow(query)
         }
-        .map { it.toImmutableList() }
-        .distinctUntilChanged()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), persistentListOf())
+        .cachedIn(viewModelScope)
 
+    // ── Playlists (Flow<List> — no paging; < 30 items in 99% of users) ──────
+
+    // TODO: paginate if dataset > 500 playlists.
     val playlistsWithCountsFlow = playlistRepository.playlistsWithCountsFlow
         .map { it.toImmutableList() }
+        .flowOn(dispatchers.default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), persistentListOf())
 
     val favoriteSongIds: StateFlow<ImmutableSet<String>> = playlistRepository.getFavoriteSongIds()
         .map { it.toImmutableSet() }
+        .flowOn(dispatchers.default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), persistentSetOf())
 
     // The scanner repository is a singleton managed by MainApplication — we do NOT call
@@ -117,13 +130,34 @@ class LibraryViewModel(
         viewModelScope.launch(dispatchers.io) { playlistRepository.removeSongFromPlaylist(playlistId, songId) }
     }
 
+    // ── Detail-screen data sources ───────────────────────────────────────────
+
     fun getSongsForPlaylist(id: Long) = playlistRepository.getSongsForPlaylist(id)
+
+    /** Paging source for [PlaylistDetailScreen]. */
+    fun getSongsForPlaylistPaging(id: Long) = playlistRepository.getSongsForPlaylistPaging(id)
+        .cachedIn(viewModelScope)
+
+    /** Flow<List> kept for backward-compat callers (e.g. small PlaylistsTab interactions). */
     fun getSongsByAlbum(id: Long) = libraryRepository.getSongsByAlbum(id)
+
+    /** Paging source for [AlbumDetailScreen]. */
+    fun getSongsByAlbumPaging(id: Long) = libraryRepository.getSongsByAlbumPaging(id)
+        .cachedIn(viewModelScope)
+
     fun getSongsByArtist(name: String) = libraryRepository.getSongsByArtist(name)
 
-    fun getAlbumById(id: Long): Flow<Album?> = albumsFlow
-        .map { list -> list.firstOrNull { it.id == id } }
-        .distinctUntilChanged()
+    /** Paging source for [ArtistDetailScreen]. */
+    fun getSongsByArtistPaging(name: String) = libraryRepository.getSongsByArtistPaging(name)
+        .cachedIn(viewModelScope)
+
+    /**
+     * Live [Album] flow for a single ID — reacts to cover-art and metadata updates
+     * directly from Room rather than scanning an in-memory list.
+     */
+    fun getAlbumByIdFlow(id: Long): Flow<Album?> = libraryRepository.getAlbumByIdFlow(id)
+
+    // ── Artwork updates ──────────────────────────────────────────────────────
 
     fun updateSongArtwork(songId: String, artworkUri: String) {
         viewModelScope.launch(dispatchers.io) {

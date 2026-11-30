@@ -11,6 +11,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import androidx.media3.common.Player
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import timber.log.Timber
@@ -18,36 +19,39 @@ import java.io.IOException
 
 private val Context.playbackDataStore: DataStore<Preferences> by preferencesDataStore(name = "playback_preferences")
 
+data class PlaybackPreferencesState(
+    val shuffleEnabled: Boolean = false,
+    val repeatMode: Int = Player.REPEAT_MODE_OFF,
+)
+
 class PlaybackPreferences(private val context: Context) {
 
     private val shuffleEnabledKey = booleanPreferencesKey("shuffle_enabled")
     private val repeatModeKey = intPreferencesKey("repeat_mode")
 
-    val shuffleEnabledFlow: Flow<Boolean> = context.playbackDataStore.data
+    val playbackStateFlow: Flow<PlaybackPreferencesState> = context.playbackDataStore.data
         .catch { exception ->
             if (exception is IOException) {
-                Timber.e(exception, "Error reading shuffle preference from DataStore")
+                Timber.e(exception, "Error reading playback preferences from DataStore")
                 emit(emptyPreferences())
             } else {
                 throw exception
             }
         }
         .map { prefs ->
-            prefs[shuffleEnabledKey] ?: false
+            PlaybackPreferencesState(
+                shuffleEnabled = prefs[shuffleEnabledKey] ?: false,
+                repeatMode = prefs[repeatModeKey] ?: Player.REPEAT_MODE_OFF,
+            )
         }
 
-    val repeatModeFlow: Flow<Int> = context.playbackDataStore.data
-        .catch { exception ->
-            if (exception is IOException) {
-                Timber.e(exception, "Error reading repeat mode from DataStore")
-                emit(emptyPreferences())
-            } else {
-                throw exception
-            }
-        }
-        .map { prefs ->
-            prefs[repeatModeKey] ?: Player.REPEAT_MODE_OFF
-        }
+    val shuffleEnabledFlow: Flow<Boolean> = playbackStateFlow
+        .map { it.shuffleEnabled }
+        .distinctUntilChanged()
+
+    val repeatModeFlow: Flow<Int> = playbackStateFlow
+        .map { it.repeatMode }
+        .distinctUntilChanged()
 
     suspend fun getShuffleEnabled(): Boolean {
         return try {

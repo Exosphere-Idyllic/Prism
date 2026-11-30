@@ -4,6 +4,7 @@ import com.example.prism.core.util.DefaultDispatcherProvider
 import com.example.prism.core.util.DispatcherProvider
 import com.example.prism.data.artwork.AlbumArtFetcher
 import com.example.prism.data.db.AppDatabase
+import com.example.prism.data.db.DatabaseMaintenance
 import com.example.prism.data.media.MusicScannerManager
 import com.example.prism.data.repository.LibraryRepositoryImpl
 import com.example.prism.data.repository.LyricsRepositoryImpl
@@ -37,7 +38,8 @@ import org.koin.dsl.module
 val appModule = module {
     single<DispatcherProvider> { DefaultDispatcherProvider() }
     single { CoroutineScope(SupervisorJob() + get<DispatcherProvider>().default) }
-    single { AppDatabase.build(get()) }
+    single { AppDatabase.build(get(), get()) }
+    single { DatabaseMaintenance(database = get()) }
     single { com.example.prism.data.artwork.ArtworkStorage(dispatchers = get()) }
     single<LibraryRepository> {
         val appScope: CoroutineScope = get()
@@ -47,6 +49,8 @@ val appModule = module {
         LibraryRepositoryImpl(
             database = get(),
             dispatchers = appDispatchers,
+            context = appContext,
+            artworkStorage = artworkStorage,
             onArtworkChanged = { AlbumArtFetcher.clearNegativeCache() },
             onOldArtworkReplaced = { oldUri ->
                 appScope.launch(appDispatchers.io + NonCancellable) {
@@ -66,6 +70,7 @@ val appModule = module {
             database = get(),
             dispatchers = get(),
             scanPreferences = get(),
+            artworkStorage = get(),
         )
     }
 
@@ -77,6 +82,7 @@ val appModule = module {
         PlaybackManagerImpl(
             app = get(),
             repository = get<LibraryRepository>(),
+            playlistRepository = get<PlaylistRepository>(),
             preferences = get(),
             dispatchers = get(),
             scope = get(),

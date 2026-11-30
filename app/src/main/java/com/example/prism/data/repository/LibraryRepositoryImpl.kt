@@ -1,9 +1,12 @@
 package com.example.prism.data.repository
 
+import android.content.Context
 import androidx.paging.Pager
 import androidx.paging.PagingConfig
 import androidx.paging.PagingData
+import androidx.room.withTransaction
 import com.example.prism.core.util.DispatcherProvider
+import com.example.prism.data.artwork.ArtworkStorage
 import com.example.prism.data.db.AppDatabase
 import com.example.prism.data.db.search.SearchQuery
 import com.example.prism.data.entity.Album
@@ -13,13 +16,24 @@ import com.example.prism.domain.repository.LibraryRepository
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 
+/** Shared paging config — consistent across Songs, Albums, Artists and detail screens. */
+private val DEFAULT_PAGING_CONFIG = PagingConfig(
+    pageSize = 40,
+    initialLoadSize = 40,
+    prefetchDistance = 25,
+    maxSize = 400,
+    enablePlaceholders = false,
+)
+
 /**
  * Implementation of [LibraryRepository] handling music library queries.
  * Follows the Single Responsibility Principle (SRP).
  */
 class LibraryRepositoryImpl(
-    database: AppDatabase,
+    private val database: AppDatabase,
     private val dispatchers: DispatcherProvider,
+    private val context: Context? = null,
+    private val artworkStorage: ArtworkStorage? = null,
     private val onArtworkChanged: () -> Unit = {},
     private val onOldArtworkReplaced: (oldUri: String) -> Unit = {},
 ) : LibraryRepository {
@@ -53,22 +67,16 @@ class LibraryRepositoryImpl(
     }
 
     override fun getSongsFlow(query: String): Flow<PagingData<Song>> {
-        return Pager(
-            config = PagingConfig(
-                pageSize = 40,
-                initialLoadSize = 40,
-                prefetchDistance = 25,
-                maxSize = 400,
-                enablePlaceholders = false,
-            ),
-        ) {
-            // minLength = 1: "r" → "r*", comportamiento Spotify-style.
-            // query vacía → getAllSongsPaging (sin filtro).
+        return Pager(config = DEFAULT_PAGING_CONFIG) {
+            // minLength = 1: "r" → "r*", Spotify-style prefix matching.
+            // Empty query → getAllSongsPaging (no filter).
             val ftsQuery = if (query.isNotEmpty()) SearchQuery.toFtsMatch(query, minLength = 1) else null
             if (ftsQuery != null) songDao.searchSongsFts(ftsQuery)
             else songDao.getAllSongsPaging()
         }.flow
     }
+
+    // ── Albums ───────────────────────────────────────────────────────────────
 
     override fun getAlbumsFlow(query: String): Flow<List<Album>> {
         val ftsQuery = if (query.isNotEmpty()) SearchQuery.toFtsMatch(query, minLength = 1) else null
@@ -76,29 +84,90 @@ class LibraryRepositoryImpl(
         else albumDao.getAllAlbums()
     }
 
+    override fun getAlbumsPagingFlow(query: String): Flow<PagingData<Album>> {
+        return Pager(config = DEFAULT_PAGING_CONFIG) {
+            val ftsQuery = if (query.isNotEmpty()) SearchQuery.toFtsMatch(query, minLength = 1) else null
+            if (ftsQuery != null) albumDao.searchAlbumsFtsPaging(ftsQuery)
+            else albumDao.getAllAlbumsPaging()
+        }.flow
+    }
+
+    override fun getAlbumByIdFlow(id: Long): Flow<Album?> = albumDao.getAlbumByIdFlow(id)
+
+    // ── Artists ──────────────────────────────────────────────────────────────
+
     override fun getArtistsFlow(query: String): Flow<List<Artist>> {
         val ftsQuery = if (query.isNotEmpty()) SearchQuery.toFtsMatch(query, minLength = 1) else null
         return if (ftsQuery != null) artistDao.searchArtistsFts(ftsQuery)
         else artistDao.getAllArtists()
     }
 
+    override fun getArtistsPagingFlow(query: String): Flow<PagingData<Artist>> {
+        return Pager(config = DEFAULT_PAGING_CONFIG) {
+            val ftsQuery = if (query.isNotEmpty()) SearchQuery.toFtsMatch(query, minLength = 1) else null
+            if (ftsQuery != null) artistDao.searchArtistsFtsPaging(ftsQuery)
+            else artistDao.getAllArtistsPaging()
+        }.flow
+    }
+
+    // ── Album / Artist detail ────────────────────────────────────────────────
+
     override fun getSongsByAlbum(id: Long): Flow<List<Song>> = songDao.getSongsByAlbum(id)
+
+    override fun getSongsByAlbumPaging(id: Long): Flow<PagingData<Song>> {
+        return Pager(config = DEFAULT_PAGING_CONFIG) {
+            songDao.getSongsByAlbumPaging(id)
+        }.flow
+    }
+
+    override suspend fun getSongIdsByAlbum(id: Long): List<String> = withContext(dispatchers.io) {
+        songDao.getSongIdsByAlbum(id)
+    }
+
     override fun getSongsByArtist(name: String): Flow<List<Song>> = songDao.getSongsByArtist(name)
 
+    override fun getSongsByArtistPaging(name: String): Flow<PagingData<Song>> {
+        return Pager(config = DEFAULT_PAGING_CONFIG) {
+            songDao.getSongsByArtistPaging(name)
+        }.flow
+    }
+
+    override suspend fun getSongIdsByArtist(name: String): List<String> = withContext(dispatchers.io) {
+        songDao.getSongIdsByArtist(name)
+    }
+
+    // ── Artwork updates ──────────────────────────────────────────────────────
+
     override suspend fun updateSongArtwork(songId: String, artworkUri: String) = withContext(dispatchers.io) {
-        val oldUri = songDao.getSongByIdSync(songId)?.customArtworkUri
-        songDao.updateCustomArtworkUri(songId, artworkUri)
+        val normalizedUri = if (context != null && artworkStorage != null) {
+            artworkStorage.normalizeAndValidateCustomUri(context, artworkUri)
+        } else {
+            artworkUri.trim()
+        }
+        val oldUri = database.withTransaction {
+            val prev = songDao.getCustomArtworkUri(songId)
+            songDao.updateCustomArtworkUri(songId, normalizedUri)
+            prev
+        }
         onArtworkChanged()
-        if (!oldUri.isNullOrEmpty() && oldUri != artworkUri) {
+        if (!oldUri.isNullOrEmpty() && oldUri != normalizedUri) {
             onOldArtworkReplaced(oldUri)
         }
     }
 
     override suspend fun updateAlbumCover(albumId: Long, coverUri: String) = withContext(dispatchers.io) {
-        val oldUri = albumDao.getCustomCoverUri(albumId)
-        albumDao.updateCustomCoverUri(albumId, coverUri)
+        val normalizedUri = if (context != null && artworkStorage != null) {
+            artworkStorage.normalizeAndValidateCustomUri(context, coverUri)
+        } else {
+            coverUri.trim()
+        }
+        val oldUri = database.withTransaction {
+            val prev = albumDao.getCustomCoverUri(albumId)
+            albumDao.updateCustomCoverUri(albumId, normalizedUri)
+            prev
+        }
         onArtworkChanged()
-        if (!oldUri.isNullOrEmpty() && oldUri != coverUri) {
+        if (!oldUri.isNullOrEmpty() && oldUri != normalizedUri) {
             onOldArtworkReplaced(oldUri)
         }
     }

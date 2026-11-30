@@ -10,11 +10,18 @@ import androidx.room.PrimaryKey
 @Entity(
     tableName = "songs",
     indices = [
+        // Covering index for ORDER BY title (songs tab, all-library paging)
         Index(value = ["title", "id"]),
-        Index(value = ["album"]),
-        Index(value = ["dateModified"]),
-        Index(value = ["albumId", "track", "title"]),
-        Index(value = ["artist", "title"]),
+        // Covering index for getSongsSyncInfo() — eliminates full-table scan on 12-col Song rows
+        Index(value = ["dateModified", "id"]),
+        // Covering index for album detail ORDER BY track, title + getSongIdsByAlbum()
+        Index(value = ["albumId", "track", "title", "id"]),
+        // Covering index for artist detail ORDER BY title + getSongIdsByArtist()
+        Index(value = ["artist", "title", "id"]),
+        // Covering index used by artist aggregate GROUP BY artist (songCount + albumCount in 1 pass)
+        Index(value = ["artist", "albumId"]),
+        // Covering index for getAllCustomArtworkUris() — avoids full-table scan with != '' filter
+        Index(value = ["customArtworkUri"]),
     ]
 )
 data class Song(

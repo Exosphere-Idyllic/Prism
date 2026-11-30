@@ -21,9 +21,12 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.paging.compose.LazyPagingItems
+import androidx.paging.compose.collectAsLazyPagingItems
 import com.example.prism.R
 import com.example.prism.core.util.resolveArtistName
 import com.example.prism.data.entity.Song
+import com.example.prism.player.PlaybackQueueSource
 import com.example.prism.ui.components.AlbumHeroArtwork
 import com.example.prism.ui.components.ArtworkEditBadge
 import com.example.prism.ui.components.DetailHeroHeader
@@ -52,10 +55,9 @@ fun AlbumDetailScreen(
     coverPath: String = "",
     customCoverUri: String = "",
 ) {
-    val rawSongs by remember(albumId) { libraryViewModel.getSongsByAlbum(albumId) }
-        .collectAsStateWithLifecycle(initialValue = emptyList())
-    val songs = remember(rawSongs) { rawSongs.toImmutableList() }
-    val currentAlbum by remember(albumId) { libraryViewModel.getAlbumById(albumId) }
+    val lazySongs = remember(albumId) { libraryViewModel.getSongsByAlbumPaging(albumId) }
+        .collectAsLazyPagingItems()
+    val currentAlbum by remember(albumId) { libraryViewModel.getAlbumByIdFlow(albumId) }
         .collectAsStateWithLifecycle(initialValue = null)
     val effectiveCustomCoverUri = currentAlbum?.customCoverUri ?: customCoverUri
 
@@ -65,11 +67,16 @@ fun AlbumDetailScreen(
 
     var showEditCoverDialog by remember { mutableStateOf(false) }
 
-    val onPlayAll = remember(songs, playbackViewModel) {
-        { if (songs.isNotEmpty()) playbackViewModel.playSong(songs.first(), songs) }
+    val onPlayAll = remember(albumId, lazySongs, playbackViewModel) {
+        {
+            val firstSong = if (lazySongs.itemCount > 0) lazySongs.peek(0) else null
+            if (firstSong != null) {
+                playbackViewModel.playSong(firstSong, PlaybackQueueSource.Album(albumId))
+            }
+        }
     }
-    val onPlaySong = remember(songs, playbackViewModel) {
-        { song: Song -> playbackViewModel.playSong(song, songs) }
+    val onPlaySong = remember(albumId, playbackViewModel) {
+        { song: Song -> playbackViewModel.playSong(song, PlaybackQueueSource.Album(albumId)) }
     }
     val onToggleFavorite = remember(libraryViewModel) {
         { song: Song -> libraryViewModel.toggleFavorite(song) }
@@ -81,7 +88,8 @@ fun AlbumDetailScreen(
         albumName = albumName,
         coverPath = coverPath,
         customCoverUri = effectiveCustomCoverUri,
-        songs = songs,
+        songs = lazySongs,
+        albumArtist = currentAlbum?.artist,
         currentSongId = currentSong?.id,
         isPlaying = isPlaying,
         favoriteSongIds = favoriteSongIds,
@@ -103,6 +111,92 @@ fun AlbumDetailScreen(
             },
             onDismiss = { showEditCoverDialog = false }
         )
+    }
+}
+
+@Composable
+fun AlbumDetailContent(
+    albumId: Long,
+    albumName: String,
+    coverPath: String,
+    customCoverUri: String,
+    songs: LazyPagingItems<Song>,
+    albumArtist: String?,
+    currentSongId: String?,
+    isPlaying: Boolean,
+    favoriteSongIds: ImmutableSet<String>,
+    onBack: () -> Unit,
+    onPlayAll: () -> Unit,
+    onPlaySong: (Song) -> Unit,
+    onToggleFavorite: (Song) -> Unit,
+    onEditCover: () -> Unit = {},
+    modifier: Modifier = Modifier,
+) {
+    val firstSong = if (songs.itemCount > 0) songs.peek(0) else null
+    val unknownArtistLabel = stringResource(R.string.unknown_artist)
+    val artistName = remember(albumArtist, firstSong?.artist, unknownArtistLabel) {
+        resolveArtistName(albumArtist ?: firstSong?.artist, unknownArtistLabel)
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(brush = AppBackgroundBrush)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+        ) {
+            DetailTopBar(
+                title = albumName,
+                onBack = onBack
+            )
+
+            DetailSongList(
+                songs = songs,
+                currentSongId = currentSongId,
+                isPlaying = isPlaying,
+                favoriteSongIds = favoriteSongIds,
+                onSongSelected = onPlaySong,
+                onFavoriteToggle = onToggleFavorite,
+                headerContent = {
+                    DetailHeroHeader(
+                        title = albumName,
+                        subtitle = artistName,
+                        actionButtonText = stringResource(R.string.play_album),
+                        onActionClick = onPlayAll,
+                        artwork = {
+                            Box(
+                                modifier = Modifier
+                                    .size(160.dp)
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .background(AppSurface)
+                                    .clickable(onClick = onEditCover)
+                            ) {
+                                AlbumHeroArtwork(
+                                    albumId = albumId,
+                                    coverUri = coverPath.ifEmpty { firstSong?.artworkUri ?: "" },
+                                    customCoverUri = customCoverUri.ifEmpty { firstSong?.customArtworkUri ?: "" },
+                                    contentDescription = stringResource(R.string.cd_album_art),
+                                    size = 256,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                ArtworkEditBadge(
+                                    contentDescription = stringResource(R.string.cd_edit_artwork),
+                                    badgeSize = 32.dp,
+                                    iconSize = 16.dp,
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .padding(8.dp),
+                                )
+                            }
+                        }
+                    )
+                },
+                modifier = Modifier.weight(1f)
+            )
+        }
     }
 }
 
