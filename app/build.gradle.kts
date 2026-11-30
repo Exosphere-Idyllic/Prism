@@ -3,6 +3,7 @@ plugins {
   alias(libs.plugins.compose.compiler)
   alias(libs.plugins.kotlin.serialization)
   alias(libs.plugins.ksp)
+  alias(libs.plugins.androidx.baselineprofile)
 }
 
 android {
@@ -49,6 +50,11 @@ android {
     sourceSets {
         getByName("androidTest").assets.directories.add("$projectDir/schemas")
     }
+}
+
+baselineProfile {
+    saveInSrc = true
+    automaticGenerationDuringBuild = false
 }
 
 kotlin {
@@ -152,6 +158,7 @@ dependencies {
 
   // Baseline Profile & Macrobenchmark support
   implementation(libs.androidx.profileinstaller)
+  baselineProfile(project(":benchmark"))
 
   // Testing extensions
   testImplementation(libs.turbine)
