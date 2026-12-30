@@ -61,7 +61,13 @@ import com.example.prism.ui.components.SongArtwork
 import com.example.prism.ui.theme.PrismTheme
 import kotlinx.coroutines.delay
 
-private const val AUTO_COLLAPSE_DELAY_MS = 5_000L
+internal const val AUTO_COLLAPSE_DELAY_MS = 5_000L
+
+internal fun shouldScheduleAutoCollapse(
+    expanded: Boolean,
+    autoCollapseEnabled: Boolean,
+    isInteracting: Boolean,
+): Boolean = expanded && autoCollapseEnabled && !isInteracting
 
 @Composable
 fun DynamicIslandOverlay(
@@ -84,9 +90,15 @@ fun DynamicIslandOverlay(
     val colors = PrismTheme.colors
     var expanded by remember { mutableStateOf(false) }
     var interactionNonce by remember { mutableIntStateOf(0) }
+    var isDraggingPill by remember { mutableStateOf(false) }
+    var isDraggingSlider by remember { mutableStateOf(false) }
 
-    LaunchedEffect(expanded, autoCollapseEnabled, interactionNonce) {
-        if (expanded && autoCollapseEnabled) {
+    LaunchedEffect(expanded) {
+        if (!expanded) isDraggingSlider = false
+    }
+
+    LaunchedEffect(expanded, autoCollapseEnabled, interactionNonce, isDraggingPill, isDraggingSlider) {
+        if (shouldScheduleAutoCollapse(expanded, autoCollapseEnabled, isDraggingPill || isDraggingSlider)) {
             delay(AUTO_COLLAPSE_DELAY_MS)
             expanded = false
         }
@@ -97,10 +109,25 @@ fun DynamicIslandOverlay(
     Surface(
         modifier = modifier
             .pointerInput(Unit) {
-                detectDragGestures { change, dragAmount ->
-                    change.consume()
-                    onDrag(dragAmount.x, dragAmount.y)
-                }
+                detectDragGestures(
+                    onDragStart = {
+                        isDraggingPill = true
+                        bumpInteraction()
+                    },
+                    onDragEnd = {
+                        isDraggingPill = false
+                        bumpInteraction()
+                    },
+                    onDragCancel = {
+                        isDraggingPill = false
+                        bumpInteraction()
+                    },
+                    onDrag = { change, dragAmount ->
+                        change.consume()
+                        bumpInteraction()
+                        onDrag(dragAmount.x, dragAmount.y)
+                    },
+                )
             }
             .border(
                 width = 1.dp,
@@ -129,6 +156,8 @@ fun DynamicIslandOverlay(
                 progressState = progressState,
                 isFavorite = isFavorite,
                 onCollapse = { expanded = false },
+                onInteraction = bumpInteraction,
+                onSliderDraggingChanged = { isDraggingSlider = it },
                 onTogglePlayPause = {
                     bumpInteraction()
                     onTogglePlayPause()
@@ -209,6 +238,8 @@ private fun ExpandedIsland(
     progressState: ProgressState,
     isFavorite: Boolean,
     onCollapse: () -> Unit,
+    onInteraction: () -> Unit,
+    onSliderDraggingChanged: (Boolean) -> Unit,
     onTogglePlayPause: () -> Unit,
     onNext: () -> Unit,
     onPrevious: () -> Unit,
@@ -302,10 +333,14 @@ private fun ExpandedIsland(
             Slider(
                 value = displayFraction,
                 onValueChange = { value ->
+                    onInteraction()
+                    onSliderDraggingChanged(true)
                     isDraggingSlider = true
                     dragFraction = value
                 },
                 onValueChangeFinished = {
+                    onInteraction()
+                    onSliderDraggingChanged(false)
                     val targetMs = (dragFraction * duration).toLong()
                     isDraggingSlider = false
                     onSeek(targetMs)
