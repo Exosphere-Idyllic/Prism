@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Album
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Text
@@ -38,6 +39,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -52,16 +54,26 @@ import com.example.prism.core.util.resolveArtistName
 import com.example.prism.data.entity.Song
 import com.example.prism.domain.model.LyricsSource
 import com.example.prism.domain.model.SongLyrics
+import com.example.prism.player.ABLoopState
 import com.example.prism.player.ProgressState
+import com.example.prism.player.SleepTimerState
+import com.example.prism.player.VolumeState
 import com.example.prism.ui.components.ArtworkEditBadge
 import com.example.prism.ui.components.EditArtworkDialog
 import com.example.prism.ui.components.PlayerSongArtwork
 import com.example.prism.ui.components.PrismCircleIconButton
 import com.example.prism.ui.components.PrismScreenTopBar
 import com.example.prism.ui.library.LibraryViewModel
+import com.example.prism.ui.lockscreen.LockScreenSessionActivity
+import com.example.prism.ui.player.components.ABLoopSheet
 import com.example.prism.ui.player.components.LyricsDisplay
 import com.example.prism.ui.player.components.PlaybackControls
 import com.example.prism.ui.player.components.PlaybackProgress
+import com.example.prism.ui.player.components.PlaybackSpeedSheet
+import com.example.prism.ui.player.components.PlaybackToolsBar
+import com.example.prism.ui.player.components.SleepTimerSheet
+import com.example.prism.ui.player.components.SongDetailsSheet
+import com.example.prism.ui.player.components.VolumeControlSheet
 import com.example.prism.ui.theme.AppBgBottom
 import com.example.prism.ui.theme.AppBgTop
 import com.example.prism.ui.theme.AppSurface2
@@ -71,6 +83,15 @@ import com.example.prism.ui.theme.PrismTheme
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.koin.androidx.compose.koinViewModel
+
+private enum class ActivePlayerSheet {
+    NONE,
+    AB_LOOP,
+    SPEED,
+    SLEEP_TIMER,
+    VOLUME,
+    DETAILS,
+}
 
 @Composable
 fun PlayerScreen(
@@ -82,11 +103,20 @@ fun PlayerScreen(
     libraryViewModel: LibraryViewModel = koinViewModel(),
 ) {
     val currentSong by viewModel.currentSong.collectAsStateWithLifecycle()
+    val context = LocalContext.current
     val isPlaying by viewModel.isPlayingState.collectAsStateWithLifecycle()
     val shuffleEnabled by viewModel.shuffleModeState.collectAsStateWithLifecycle()
     val repeatMode by viewModel.repeatModeState.collectAsStateWithLifecycle()
+    val playbackSpeed by viewModel.playbackSpeedState.collectAsStateWithLifecycle()
+    val abLoopState by viewModel.abLoopState.collectAsStateWithLifecycle()
+    val sleepTimerState by viewModel.sleepTimerState.collectAsStateWithLifecycle()
+    val volumeState by viewModel.volumeState.collectAsStateWithLifecycle()
+    val songDetails by viewModel.selectedSongDetails.collectAsStateWithLifecycle()
+    val isLoadingDetails by viewModel.isLoadingDetails.collectAsStateWithLifecycle()
     val songLyrics by lyricsViewModel.songLyrics.collectAsStateWithLifecycle()
+
     var showEditArtworkDialog by remember { mutableStateOf(false) }
+    var activeSheet by remember { mutableStateOf(ActivePlayerSheet.NONE) }
 
     LaunchedEffect(currentSong?.id) {
         lyricsViewModel.loadLyrics(currentSong)
@@ -102,12 +132,25 @@ fun PlayerScreen(
     val onToggleRepeat = remember(viewModel) { { viewModel.toggleRepeatMode() } }
     val onSeek = remember(viewModel) { { ms: Long -> viewModel.seekTo(ms) } }
     val onEditArtwork = remember { { showEditArtworkDialog = true } }
+    val onOpenDetails = remember(viewModel, currentSong) {
+        {
+            currentSong?.let { song ->
+                viewModel.loadSongDetails(song)
+                activeSheet = ActivePlayerSheet.DETAILS
+            }
+            Unit
+        }
+    }
 
     PlayerContent(
         currentSong = currentSong,
         isPlaying = isPlaying,
         shuffleEnabled = shuffleEnabled,
         repeatMode = repeatMode,
+        playbackSpeed = playbackSpeed,
+        abLoopState = abLoopState,
+        sleepTimerState = sleepTimerState,
+        volumeState = volumeState,
         progressState = viewModel.progressState,
         songLyrics = songLyrics,
         onSelectLyricsSource = onSelectLyricsSource,
@@ -120,6 +163,18 @@ fun PlayerScreen(
         onToggleRepeat = onToggleRepeat,
         onSeek = onSeek,
         onEditArtwork = onEditArtwork,
+        onOpenABLoop = { activeSheet = ActivePlayerSheet.AB_LOOP },
+        onOpenSpeed = { activeSheet = ActivePlayerSheet.SPEED },
+        onOpenTimer = { activeSheet = ActivePlayerSheet.SLEEP_TIMER },
+        onOpenVolume = {
+            viewModel.refreshVolume()
+            activeSheet = ActivePlayerSheet.VOLUME
+        },
+        onOpenDetails = onOpenDetails,
+        showLockScreenButton = currentSong != null,
+        onOpenLockScreen = {
+            context.startActivity(LockScreenSessionActivity.createIntent(context))
+        },
         modifier = modifier,
     )
 
@@ -129,10 +184,49 @@ fun PlayerScreen(
             title = song.title,
             currentCustomUri = song.customArtworkUri,
             onSave = { uri ->
-                // Old internal file cleanup runs non-cancellably inside LibraryRepositoryImpl
                 libraryViewModel.updateSongArtwork(song.id, uri)
             },
             onDismiss = { showEditArtworkDialog = false }
+        )
+    }
+
+    when (activeSheet) {
+        ActivePlayerSheet.NONE -> Unit
+        ActivePlayerSheet.AB_LOOP -> ABLoopSheet(
+            abLoopState = abLoopState,
+            onSetA = { viewModel.setLoopPointA() },
+            onSetB = { viewModel.setLoopPointB() },
+            onAdjustA = { viewModel.adjustLoopPointA(it) },
+            onAdjustB = { viewModel.adjustLoopPointB(it) },
+            onClear = { viewModel.clearABLoop() },
+            onDismiss = { activeSheet = ActivePlayerSheet.NONE },
+        )
+        ActivePlayerSheet.SPEED -> PlaybackSpeedSheet(
+            speed = playbackSpeed,
+            onSpeedChange = { viewModel.setPlaybackSpeed(it) },
+            onDismiss = { activeSheet = ActivePlayerSheet.NONE },
+        )
+        ActivePlayerSheet.SLEEP_TIMER -> SleepTimerSheet(
+            sleepTimerState = sleepTimerState,
+            onStartMinutes = { viewModel.startSleepTimer(it) },
+            onStartEndOfTrack = { viewModel.startSleepTimerEndOfTrack() },
+            onAddMinutes = { viewModel.addSleepTimerMinutes(it) },
+            onCancel = { viewModel.cancelSleepTimer() },
+            onDismiss = { activeSheet = ActivePlayerSheet.NONE },
+        )
+        ActivePlayerSheet.VOLUME -> VolumeControlSheet(
+            volumeState = volumeState,
+            onVolumeFractionChange = { viewModel.setVolumeFraction(it) },
+            onToggleMute = { viewModel.toggleMute() },
+            onDismiss = { activeSheet = ActivePlayerSheet.NONE },
+        )
+        ActivePlayerSheet.DETAILS -> SongDetailsSheet(
+            details = songDetails,
+            isLoading = isLoadingDetails,
+            onDismiss = {
+                activeSheet = ActivePlayerSheet.NONE
+                viewModel.clearSongDetails()
+            },
         )
     }
 }
@@ -155,6 +249,17 @@ fun PlayerContent(
     onSeek: (Long) -> Unit,
     onEditArtwork: () -> Unit = {},
     onNavigateToEqualizer: () -> Unit = {},
+    playbackSpeed: Float = 1.0f,
+    abLoopState: ABLoopState = ABLoopState.Off,
+    sleepTimerState: SleepTimerState = SleepTimerState.Off,
+    volumeState: VolumeState = VolumeState(),
+    onOpenABLoop: () -> Unit = {},
+    onOpenSpeed: () -> Unit = {},
+    onOpenTimer: () -> Unit = {},
+    onOpenVolume: () -> Unit = {},
+    onOpenDetails: () -> Unit = {},
+    showLockScreenButton: Boolean = false,
+    onOpenLockScreen: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val currentOnBack by rememberUpdatedState(onBack)
@@ -215,6 +320,13 @@ fun PlayerContent(
                 title = stringResource(R.string.now_playing_uppercase),
                 onBack = { currentOnBack() },
                 trailingContent = {
+                    if (showLockScreenButton) {
+                        PrismCircleIconButton(
+                            icon = Icons.Default.Lock,
+                            contentDescription = stringResource(R.string.cd_open_lock_screen),
+                            onClick = onOpenLockScreen,
+                        )
+                    }
                     PrismCircleIconButton(
                         icon = Icons.Default.Tune,
                         contentDescription = stringResource(R.string.cd_equalizer),
@@ -270,6 +382,7 @@ fun PlayerContent(
             PlaybackProgress(
                 progressStateFlow = progressState,
                 onSeek = onSeek,
+                abLoopState = abLoopState,
             )
 
             Spacer(modifier = Modifier.height(16.dp))
@@ -286,7 +399,23 @@ fun PlayerContent(
                 onToggleRepeat = onToggleRepeat,
             )
 
-            Spacer(modifier = Modifier.height(20.dp))
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // ── Secondary Tools ────────────────────────────────────────────
+            PlaybackToolsBar(
+                abLoopState = abLoopState,
+                playbackSpeed = playbackSpeed,
+                sleepTimerState = sleepTimerState,
+                volumeState = volumeState,
+                hasSong = currentSong != null,
+                onOpenABLoop = onOpenABLoop,
+                onOpenSpeed = onOpenSpeed,
+                onOpenTimer = onOpenTimer,
+                onOpenVolume = onOpenVolume,
+                onOpenDetails = onOpenDetails,
+            )
+
+            Spacer(modifier = Modifier.height(16.dp))
         }
     }
 }
@@ -397,6 +526,7 @@ private fun PlayerContentPreview() {
             onToggleShuffle = {},
             onToggleRepeat = {},
             onSeek = {},
+            volumeState = VolumeState(current = 10, max = 15),
         )
     }
 }

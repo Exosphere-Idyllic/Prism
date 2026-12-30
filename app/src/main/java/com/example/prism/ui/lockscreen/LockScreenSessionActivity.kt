@@ -1,5 +1,6 @@
 package com.example.prism.ui.lockscreen
 
+import android.app.KeyguardManager
 import android.content.Context
 import android.content.Intent
 import android.os.Build
@@ -97,13 +98,36 @@ class LockScreenSessionActivity : ComponentActivity() {
                             }
                         },
                         onOpenEqualizer = {
-                            launchMainActivity(target = IndependentNotificationManager.NAV_TARGET_EQUALIZER)
+                            openMainActivityAfterKeyguard(target = IndependentNotificationManager.NAV_TARGET_EQUALIZER)
                         },
-                        onOpenApp = { launchMainActivity(target = null) },
+                        onOpenApp = { openMainActivityAfterKeyguard(target = null) },
                         onClose = { finish() },
                     )
                 }
             }
+        }
+    }
+
+    /**
+     * Requests keyguard dismissal only after an explicit user tap on "Open app" / "EQ" so
+     * MainActivity is not launched invisibly behind a locked screen. `FLAG_KEEP_SCREEN_ON` is
+     * intentionally omitted to respect the device's normal screen timeout and save battery.
+     */
+    private fun openMainActivityAfterKeyguard(target: String?) {
+        val keyguardManager = getSystemService(KeyguardManager::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && keyguardManager?.isKeyguardLocked == true) {
+            keyguardManager.requestDismissKeyguard(
+                this,
+                object : KeyguardManager.KeyguardDismissCallback() {
+                    override fun onDismissSucceeded() {
+                        launchMainActivity(target)
+                    }
+                    // On cancel/error, stay on the lock screen session controls without navigating.
+                },
+            )
+        } else {
+            // API 24–25 lacks requestDismissKeyguard; fall back to launching MainActivity directly.
+            launchMainActivity(target)
         }
     }
 
