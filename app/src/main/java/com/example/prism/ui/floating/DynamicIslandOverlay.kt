@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -26,6 +27,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -199,6 +201,7 @@ private fun CollapsedPill(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ExpandedIsland(
     song: Song?,
@@ -286,7 +289,16 @@ private fun ExpandedIsland(
         val displayFraction = if (isDraggingSlider) dragFraction else liveFraction
         val displayPositionMs = (displayFraction * duration).toLong()
 
+        val sliderColors = SliderDefaults.colors(
+            thumbColor = colors.accentSoft,
+            activeTrackColor = colors.accent,
+            inactiveTrackColor = colors.trackBg,
+        )
+
         Column(modifier = Modifier.fillMaxWidth()) {
+            // Compact scrubber overrides material3:1.4.0 expressive SliderTokens defaults
+            // (16.dp track, 44.dp handle, 4.dp stop indicator, 6.dp gap) which visually overpower
+            // the 308.dp floating pill. Standard M3 touch target height is preserved (no .height(24.dp)).
             Slider(
                 value = displayFraction,
                 onValueChange = { value ->
@@ -298,14 +310,26 @@ private fun ExpandedIsland(
                     isDraggingSlider = false
                     onSeek(targetMs)
                 },
-                colors = SliderDefaults.colors(
-                    thumbColor = colors.accentSoft,
-                    activeTrackColor = colors.accent,
-                    inactiveTrackColor = colors.trackBg,
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(24.dp),
+                colors = sliderColors,
+                thumb = {
+                    Box(
+                        modifier = Modifier
+                            .size(12.dp)
+                            .clip(CircleShape)
+                            .background(colors.accentSoft),
+                    )
+                },
+                track = { sliderState ->
+                    SliderDefaults.Track(
+                        sliderState = sliderState,
+                        modifier = Modifier.height(4.dp),
+                        colors = sliderColors,
+                        drawStopIndicator = null,
+                        thumbTrackGapSize = 0.dp,
+                        trackInsideCornerSize = 0.dp,
+                    )
+                },
+                modifier = Modifier.fillMaxWidth(),
             )
             Row(
                 modifier = Modifier.fillMaxWidth(),
