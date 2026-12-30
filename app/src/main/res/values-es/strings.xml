@@ -42,6 +42,8 @@
     <string name="cd_play_pause">Reproducir o pausar</string>
     <string name="cd_previous">Anterior</string>
     <string name="cd_next">Siguiente</string>
+    <string name="cd_shuffle">Aleatorio</string>
+    <string name="cd_repeat">Repetir</string>
     <string name="cd_search">Buscar</string>
     <string name="cd_favorite">Favorito</string>
     <string name="cd_more_options">Más opciones</string>
@@ -66,4 +68,144 @@
     <string name="save">Guardar</string>
     <string name="preview">Vista previa</string>
     <string name="cd_edit_artwork">Editar carátula</string>
+    <!-- Controles de reproducción -->
+    <string name="tool_ab_loop">Bucle A-B</string>
+    <string name="tool_timer">Temporizador</string>
+    <string name="tool_details">Detalles</string>
+
+    <string name="ab_loop_title">Bucle A-B</string>
+    <string name="ab_loop_set_a">Fijar A</string>
+    <string name="ab_loop_set_b">Fijar B</string>
+    <string name="ab_loop_clear">Limpiar bucle</string>
+    <string name="ab_loop_hint_off">Fija el punto A y el punto B para repetir un fragmento de la canción.</string>
+    <string name="ab_loop_hint_point_a">Punto A fijado en %1$s. Ahora fija el punto B para iniciar el bucle.</string>
+    <string name="ab_loop_hint_active">Repitiendo de %1$s a %2$s.</string>
+
+    <string name="speed_title">Velocidad de reproducción</string>
+    <string name="speed_reset">Restablecer 1x</string>
+
+    <string name="timer_title">Temporizador</string>
+    <string name="timer_active_subtitle">La reproducción bajará el volumen y se pausará</string>
+    <string name="timer_minutes_format">%1$d min</string>
+    <string name="timer_add_5_min">+5 min</string>
+    <string name="timer_end_of_track">Fin de la canción</string>
+    <string name="timer_end_short">Fin</string>
+
+    <string name="volume_title">Volumen</string>
+    <string name="volume_mute">Silenciar o activar audio</string>
+    <string name="volume_device_sync_hint">Sincronizado con los botones de volumen del dispositivo.</string>
+
+    <string name="song_details_title">Detalles de la canción</string>
+    <string name="detail_title">Título</string>
+    <string name="detail_artist">Artista</string>
+    <string name="detail_album">Álbum</string>
+    <string name="detail_track">Pista</string>
+    <string name="detail_duration">Duración</string>
+    <string name="detail_format">Formato</string>
+    <string name="detail_bitrate">Tasa de bits</string>
+    <string name="detail_sample_rate">Frecuencia de muestreo</string>
+    <string name="detail_file_size">Tamaño del archivo</string>
+    <string name="detail_modified">Última modificación</string>
+    <string name="detail_path">Ubicación</string>
+
+    <!-- Configuración -->
+    <string name="settings_title">Configuración</string>
+    <string name="cd_settings">Configuración</string>
+    <string name="settings_section_themes">Apariencia y temas</string>
+    <string name="settings_theme_mode">Modo de tema</string>
+    <string name="settings_theme_dark">Oscuro</string>
+    <string name="settings_theme_light">Claro</string>
+    <string name="settings_theme_system">Sistema</string>
+    <string name="settings_dynamic_color">Color dinámico</string>
+    <string name="settings_dynamic_color_desc">Usar colores del fondo de pantalla Material You (Android 12+)</string>
+    <string name="settings_accent_color">Color de acento</string>
+
+    <string name="settings_section_notifications">Notificaciones y flotante</string>
+    <string name="settings_quick_controls_notif">Notificación de controles rápidos</string>
+    <string name="settings_quick_controls_notif_desc">Muestra la notificación independiente con accesos a píldora y ecualizador</string>
+    <string name="settings_permission_granted">Notificaciones activadas</string>
+    <string name="settings_permission_missing">Falta permiso de notificaciones</string>
+    <string name="settings_manage_notifications">Ajustes del sistema</string>
+    <string name="settings_floating_mode">Experiencia flotante</string>
+    <string name="settings_floating_overlay">Píldora overlay</string>
+    <string name="settings_floating_bubble">Ventana compacta</string>
+    <string name="settings_floating_off">Desactivado</string>
+    <string name="settings_grant_overlay_permission">Conceder permiso de superposición</string>
+    <string name="settings_show_overlay">Mostrar píldora flotante</string>
+    <string name="settings_hide_overlay">Ocultar píldora flotante</string>
+    <string name="settings_preview_bubble">Abrir ventana compacta</string>
+    <string name="settings_open_app">Abrir Prism</string>
+    <string name="settings_future_sections_note">Más categorías (Audio, Ecualizador, Biblioteca) se añadirán aquí en próximas actualizaciones.</string>
+
+    <!-- Canales de notificación -->
+    <string name="notification_channel_playback">Reproducción</string>
+    <string name="notification_channel_playback_desc">Controles multimedia del sistema</string>
+    <string name="notification_channel_quick_controls">Controles rápidos</string>
+    <string name="notification_channel_quick_controls_desc">Controles expandidos independientes para Prism</string>
+    <string name="notification_channel_overlay">Píldora flotante</string>
+    <string name="notification_channel_overlay_desc">Mantiene activo el reproductor flotante al abrirse desde segundo plano</string>
+
+    <!-- Acciones de notificación independiente -->
+    <string name="notif_action_pill">Píldora</string>
+    <string name="notif_action_hide_pill">Ocultar</string>
+    <string name="notif_action_compact_window">Ventana</string>
+    <string name="notif_action_eq">EQ</string>
+    <string name="notif_action_favorite">☆ Fav</string>
+    <string name="notif_action_favorited">★ Fav</string>
+    <string name="notif_action_next">Siguiente</string>
+
+    <!-- Botones de comando Media3 -->
+    <string name="media_btn_favorite">Añadir a favoritos</string>
+    <string name="media_btn_unfavorite">Quitar de favoritos</string>
+    <string name="media_btn_shuffle_on">Aleatorio activado</string>
+    <string name="media_btn_shuffle_off">Aleatorio desactivado</string>
+    <string name="media_btn_repeat_off">Repetir desactivado</string>
+    <string name="media_btn_repeat_all">Repetir todo</string>
+    <string name="media_btn_repeat_one">Repetir una</string>
+    <string name="media_btn_seek_back">Retroceder %1$ds</string>
+    <string name="media_btn_seek_forward">Avanzar %1$ds</string>
+
+    <!-- Píldora flotante / Ventana compacta -->
+    <string name="overlay_no_playback">Sin reproducción</string>
+    <string name="overlay_close">Cerrar</string>
+    <string name="overlay_pause">Pausar</string>
+    <string name="overlay_play">Reproducir</string>
+    <string name="overlay_open_eq">Ecualizador</string>
+    <string name="overlay_notif_title">Píldora flotante activa</string>
+    <string name="overlay_notif_text">Toca para abrir Prism</string>
+
+    <!-- Configuración extendida -->
+    <string name="settings_section_media_controls">Notificaciones y controles multimedia</string>
+    <string name="settings_section_floating">Experiencia flotante</string>
+    <string name="settings_section_playback">Audio, Bluetooth y reproducción</string>
+    <string name="settings_quick_notif_behavior">Visibilidad de controles rápidos</string>
+    <string name="settings_quick_notif_always">Con sesión activa</string>
+    <string name="settings_quick_notif_playing_only">Solo al reproducir</string>
+    <string name="settings_media_btn_slot_1">Botón extra de notificación 1</string>
+    <string name="settings_media_btn_slot_2">Botón extra de notificación 2</string>
+    <string name="settings_media_btn_hint">Android 13+ muestra hasta 5 controles: Play/Pause central, 2 de navegación y hasta 2 botones extra.</string>
+    <string name="settings_action_favorite">Favorito</string>
+    <string name="settings_action_shuffle">Aleatorio</string>
+    <string name="settings_action_repeat">Repetir</string>
+    <string name="settings_action_none">Ninguno</string>
+    <string name="settings_media_use_seek">Usar salto temporal (±Ns) en notificación</string>
+    <string name="settings_media_use_seek_desc">Reemplaza Anterior/Siguiente por retroceder/avanzar en los controles del sistema</string>
+    <string name="settings_auto_show_floating">Mostrar píldora al salir de la app</string>
+    <string name="settings_auto_show_floating_desc">Muestra automáticamente la píldora flotante al pasar a segundo plano mientras suena música</string>
+    <string name="settings_floating_auto_collapse">Auto-colapsar píldora</string>
+    <string name="settings_floating_auto_collapse_desc">Contrae la píldora expandida tras 5 segundos sin interacción</string>
+    <string name="settings_seek_increment">Duración del salto temporal</string>
+    <string name="settings_seek_seconds_format">%1$ds</string>
+    <string name="settings_pause_on_disconnect">Pausar al desconectar auriculares</string>
+    <string name="settings_pause_on_disconnect_desc">Pausa automáticamente al desconectar auriculares o audio Bluetooth</string>
+    <string name="settings_stop_on_task_removed">Detener al cerrar desde recientes</string>
+    <string name="settings_stop_on_task_removed_desc">Pausa y detiene el servicio de reproducción al deslizar Prism fuera de recientes</string>
+    <string name="settings_remember_playback">Recordar última reproducción</string>
+    <string name="settings_remember_playback_desc">Permite reanudar desde auriculares y controles multimedia del sistema</string>
+    <string name="settings_compact_window_note">Abre un mini-reproductor compacto. No es una burbuja de conversación del sistema.</string>
+    <string name="lock_screen_session_title">Controles en pantalla de bloqueo</string>
+    <string name="lock_screen_close">Cerrar</string>
+    <string name="cd_open_lock_screen">Abrir controles en pantalla de bloqueo</string>
+    <string name="settings_lock_screen_session">Pantalla de controles en bloqueo</string>
+    <string name="settings_lock_screen_session_desc">Permite abrir los controles de Prism sobre la pantalla de bloqueo sin desbloquear</string>
 </resources>
