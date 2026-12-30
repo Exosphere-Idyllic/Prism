@@ -9,6 +9,7 @@ import android.content.pm.ServiceInfo
 import android.graphics.PixelFormat
 import android.os.Build
 import android.view.Gravity
+import android.view.ViewTreeObserver
 import android.view.WindowInsets
 import android.view.WindowManager
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -78,6 +79,13 @@ class FloatingOverlayService : LifecycleService(), SavedStateRegistryOwner {
             val maxY = (screenH - safeViewH - minY).coerceAtLeast(minY)
             return x.coerceIn(-maxOffsetX, maxOffsetX) to y.coerceIn(minY, maxY)
         }
+
+        internal fun shouldUpdateOverlayLayout(
+            currentW: Int,
+            currentH: Int,
+            lastW: Int,
+            lastH: Int,
+        ): Boolean = currentW > 0 && currentH > 0 && (currentW != lastW || currentH != lastH)
     }
 
     private val savedStateRegistryController = SavedStateRegistryController.create(this)
@@ -93,6 +101,9 @@ class FloatingOverlayService : LifecycleService(), SavedStateRegistryOwner {
     private var windowManager: WindowManager? = null
     private var composeView: ComposeView? = null
     private var layoutParams: WindowManager.LayoutParams? = null
+    private var globalLayoutListener: ViewTreeObserver.OnGlobalLayoutListener? = null
+    private var lastMeasuredWidth: Int = 0
+    private var lastMeasuredHeight: Int = 0
     private var isForegroundPromoted: Boolean = false
 
     override fun onCreate() {
@@ -197,6 +208,43 @@ class FloatingOverlayService : LifecycleService(), SavedStateRegistryOwner {
             }
         }
         composeView = view
+        val listener = ViewTreeObserver.OnGlobalLayoutListener {
+            val currentW = view.width
+            val currentH = view.height
+            if (!shouldUpdateOverlayLayout(currentW, currentH, lastMeasuredWidth, lastMeasuredHeight)) {
+                return@OnGlobalLayoutListener
+            }
+            lastMeasuredWidth = currentW
+            lastMeasuredHeight = currentH
+            view.post {
+                if (composeView !== view || !view.isAttachedToWindow) return@post
+                val currentParams = layoutParams ?: return@post
+                val currentWm = windowManager ?: return@post
+                val measuredW = view.width
+                val measuredH = view.height
+                if (measuredW <= 0 || measuredH <= 0) return@post
+                val (screenW, screenH) = getScreenSizePx(currentWm)
+                val topInsetPx = resolveTopInsetPx(currentWm)
+                val (clampedX, clampedY) = clampOverlayPosition(
+                    x = currentParams.x,
+                    y = currentParams.y,
+                    screenW = screenW,
+                    screenH = screenH,
+                    viewW = measuredW,
+                    viewH = measuredH,
+                    topInsetPx = topInsetPx,
+                    density = resources.displayMetrics.density,
+                )
+                // Always keep WRAP_CONTENT so the overlay never locks to stale pixel dimensions.
+                currentParams.width = WindowManager.LayoutParams.WRAP_CONTENT
+                currentParams.height = WindowManager.LayoutParams.WRAP_CONTENT
+                currentParams.x = clampedX
+                currentParams.y = clampedY
+                runCatching { currentWm.updateViewLayout(view, currentParams) }
+            }
+        }
+        globalLayoutListener = listener
+        view.viewTreeObserver.addOnGlobalLayoutListener(listener)
         windowManager?.addView(view, params)
     }
 
@@ -291,8 +339,16 @@ class FloatingOverlayService : LifecycleService(), SavedStateRegistryOwner {
 
     override fun onDestroy() {
         composeView?.let { view ->
+            globalLayoutListener?.let { listener ->
+                if (view.viewTreeObserver.isAlive) {
+                    view.viewTreeObserver.removeOnGlobalLayoutListener(listener)
+                }
+            }
             runCatching { windowManager?.removeView(view) }
         }
+        globalLayoutListener = null
+        lastMeasuredWidth = 0
+        lastMeasuredHeight = 0
         composeView = null
         if (isForegroundPromoted) {
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
