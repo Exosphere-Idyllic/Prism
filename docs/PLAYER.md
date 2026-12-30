@@ -20,13 +20,25 @@ player/
 ├── MediaItemBuilder.kt         # Song -> androidx.media3.common.MediaItem
 ├── CustomCommandDispatcher.kt  # Interfaz mínima para enviar comandos IPC al servicio
 ├── PrismRenderersFactory.kt    # Inyecta el AudioProcessor del ecualizador en el pipeline de ExoPlayer
-└── effects/                    # Motor DSP del ecualizador
-    ├── BiquadCoefficients.kt
-    ├── BiquadFilter.kt
-    ├── EqualizerAudioProcessor.kt
-    ├── EqualizerCommands.kt
-    ├── EqualizerController.kt
-    └── EqualizerControllerImpl.kt
+├── PlaybackExtrasModels.kt     # Modelos ABLoopState, SleepTimerState, VolumeState, SongTechnicalDetails y constantes IPC
+├── PlaybackSessionCoordinator.kt # Puente en proceso entre PlaybackService y PlaybackManagerImpl
+├── PrismSessionPlayer.kt       # ForwardingSimpleBasePlayer para evitar doble-shuffle en ExoPlayer
+├── SystemVolumeController.kt   # Observador y control reactivo del volumen STREAM_MUSIC
+├── effects/                    # Motor DSP del ecualizador
+│   ├── BiquadCoefficients.kt
+│   ├── BiquadFilter.kt
+│   ├── EqualizerAudioProcessor.kt
+│   ├── EqualizerCommands.kt
+│   ├── EqualizerController.kt
+│   └── EqualizerControllerImpl.kt
+├── notification/               # Notificación multimedia Media3 + notificación de controles rápidos
+│   ├── PrismMediaNotificationProvider.kt
+│   ├── IndependentNotificationManager.kt
+│   └── NotificationActionReceiver.kt
+└── floating/                   # Experiencia flotante opcional (overlay Dynamic Island / ventana compacta)
+    ├── FloatingExperienceController.kt
+    ├── FloatingOverlayService.kt
+    └── OverlayPermissionHelper.kt
 ```
 
 ## Arquitectura general del módulo
@@ -246,3 +258,86 @@ tiene nada que ver con transporte de reproducción (play/pause/seek).
   `EqualizerAudioProcessor` que vive dentro de `PlaybackService` se mantiene
   sincronizado con lo que el usuario configura en la UI, sin acoplar
   directamente `ui` con `player`.
+
+---
+
+## Notificaciones (`player/notification/`)
+
+Prism mantiene dos notificaciones separadas sin duplicar el estado de
+`MediaSession`:
+
+| Componente | Canal / ID | Descripción |
+|---|---|---|
+| `PrismMediaNotificationProvider` | `prism_playback_channel` / `1001` | Configura `DefaultMediaNotificationProvider.Builder` de Media3 y construye los `CommandButton` conscientes de slots para Android 13+ `MediaStyle`, Wear OS y Android Auto (`SLOT_BACK`, `SLOT_FORWARD` con búsqueda ±5/10/15/30 s o prev/next, y hasta 2 acciones en `SLOT_OVERFLOW`: Favorito, Shuffle, Repetir). |
+| `IndependentNotificationManager` | `prism_quick_controls_channel` / `1002` | Publica una notificación silenciosa y persistente (`DecoratedCustomViewStyle`) con layouts `notification_independent_collapsed.xml` y `notification_independent_expanded.xml`. Incluye portada (vía Coil 3 con `allowHardware(false)`), accesos a EQ, Favorito, Siguiente y botón para alternar la píldora/ventana compacta. |
+| `NotificationActionReceiver` | — | `BroadcastReceiver` (`KoinComponent`) que atiende `ACTION_TOGGLE_PILL`, `ACTION_TOGGLE_FAVORITE` y `ACTION_NEXT_SONG` usando `goAsync()` para trabajo en segundo plano. |
+
+La visibilidad de la notificación independiente se evalúa mediante la función
+pura `IndependentNotificationManager.shouldShowNotification(song, isPlaying, settings)`,
+respetando `QuickNotificationBehavior` (`ALWAYS_WITH_SESSION` o
+`ONLY_WHILE_PLAYING`). En Android 13+ verifica el permiso `POST_NOTIFICATIONS`
+antes de publicar y expone `refreshIfPermitted()` para reevaluar justo tras
+conceder el permiso.
+
+---
+
+## Funciones flotantes (`player/floating/`)
+
+Permite controlar la reproducción desde cualquier app compartiendo el mismo
+`PlaybackManager` gestionado por Koin (sin crear una segunda `MediaSession`):
+
+- **`FloatingExperienceController` / `OverlayFloatingController`**: abstracción
+  con tres modos (`FloatingExperienceMode`):
+  - `OVERLAY`: muestra la píldora *Dynamic Island* mediante
+    `FloatingOverlayService`. Soporta `show()`, `showAuto()` (para mostrarla
+    automáticamente al pasar a segundo plano), `hide()`, `hideIfAutoShown()` y
+    `toggle()`.
+  - `BUBBLE`: abre la ventana compacta opcional `BubbleActivity` (Activity
+    normal, no burbuja de conversación del sistema).
+  - `OFF`: deshabilitado (no-op).
+- **`FloatingOverlayService`** (`prism_overlay_channel` / `1003`):
+  `LifecycleService` + `SavedStateRegistryOwner` que inserta un `ComposeView`
+  en `WindowManager` (`TYPE_APPLICATION_OVERLAY` en Android 8+,
+  `FLAG_NOT_FOCUSABLE`, `FLAG_LAYOUT_IN_SCREEN`, `PixelFormat.TRANSLUCENT`).
+  Si se inicia con la app en segundo plano, se promueve a servicio en primer
+  plano (`FOREGROUND_SERVICE_TYPE_SPECIAL_USE` en Android 14+) con una
+  notificación silenciosa de prioridad mínima. Renderiza `DynamicIslandOverlay`
+  con soporte de arrastre acotado a los límites de la pantalla.
+- **`OverlayPermissionHelper`**: utilidades para comprobar
+  `Settings.canDrawOverlays(context)` y abrir los ajustes del sistema
+  (`ACTION_MANAGE_OVERLAY_PERMISSION`).
+
+## Control de sesión en pantalla de bloqueo
+
+`ui/lockscreen/LockScreenSessionActivity` ofrece una pantalla Compose opcional
+sobre el keyguard que **no duplica la `MediaSession`** ni sustituye la
+notificación de Media3 (`1001`). Reutiliza directamente las instancias
+singleton de `PlaybackManager` y `PlaylistRepository` vía Koin (mismo patrón
+que `BubbleActivity`), respetando la preferencia
+`SettingsState.lockScreenSessionEnabled`.
+
+---
+
+## Controles extendidos y corrección de shuffle
+
+- **`PrismSessionPlayer`**: envuelve el `ExoPlayer` subyacente mediante
+  `ForwardingSimpleBasePlayer` para que ExoPlayer permanezca en modo lineal
+  (`shuffleModeEnabled = false`) y reproduzca la ventana ya barajada por
+  `PlaybackManagerImpl` sin hacer *doble shuffle*. Al mismo tiempo,
+  `MediaSession`, notificaciones, Wear OS y Android Auto ven el estado real de
+  shuffle y delegan los cambios a través de `onShuffleRequested`.
+- **`PlaybackSessionCoordinator`**: puente en proceso compartido entre
+  `PlaybackService` y `PlaybackManagerImpl` para:
+  - Enrutar solicitudes externas de shuffle/repeat (notificación, Bluetooth,
+    Android Auto) a través de la lógica de ventaneo de `PlaybackManagerImpl`.
+  - Mantener vivos `ABLoopState` y `SleepTimerState` en el servicio incluso
+    con la UI cerrada.
+- **`PlaybackExtrasModels.kt`**: define `ABLoopState` (`Off`, `PointASet`,
+  `Active`), `SleepTimerState` (`Off`, `Countdown`, `EndOfTrack`),
+  `VolumeState`, `SongTechnicalDetails` y las constantes de comandos IPC
+  `PlaybackSessionCommands` (bucle A-B, temporizador de apagado con fade-out
+  de 3 s y presets de velocidad 0.5x–2.0x).
+- **`SystemVolumeController`**: observa y controla `AudioManager.STREAM_MUSIC`
+  mediante un `ContentObserver` (registrado solo mientras hay suscriptores a
+  `volumeState`), manteniendo sincronizado el slider de la UI con los botones
+  físicos de volumen.

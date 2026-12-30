@@ -18,7 +18,10 @@ ui/
 ├── artist/         # Detalle de artista
 ├── playlist/        # Detalle de playlist + diálogos
 ├── player/         # Reproductor a pantalla completa + letras
-└── equalizer/      # Pantalla del ecualizador
+├── equalizer/      # Pantalla del ecualizador
+├── floating/       # UI flotante: DynamicIslandOverlay y BubbleActivity
+├── lockscreen/     # Pantalla opcional de control de sesión sobre bloqueo
+└── settings/       # Pantalla y ViewModel de ajustes de la app
 navigation/
 ├── AppNavigation.kt
 └── NavKeys.kt
@@ -157,10 +160,12 @@ tras guardar).
 ### `PlayerScreen`
 
 Pantalla a pantalla completa con artwork, controles de transporte
-(`PlaybackControls`), barra de progreso (`PlaybackProgress`), y acceso a
-letras (`LyricsDisplay`) y al ecualizador. `components/` contiene estas tres
-piezas desglosadas para mantener `PlayerScreen` como orquestador y no como
-un archivo monolítico.
+(`PlaybackControls`), barra de progreso (`PlaybackProgress`), acceso a letras
+(`LyricsDisplay`), ecualizador y hojas de herramientas de reproducción
+(`components/PlaybackToolsSheets.kt`: velocidad de reproducción, bucle A-B,
+temporizador de apagado, volumen del sistema y detalles técnicos de la pista).
+`components/` contiene estas piezas desglosadas para mantener `PlayerScreen`
+como orquestador y no como un archivo monolítico.
 
 ## Ecualizador (`ui/equalizer/`)
 
@@ -211,3 +216,51 @@ espacio de datos y espacio de pantalla:
   de frecuencia (20 Hz–20 kHz), como en cualquier ecualizador profesional.
 - `dbToNormalizedY`/`normalizedYToDb` — escala lineal en el eje de ganancia
   (+15 dB a -15 dB).
+
+## Funciones flotantes (`ui/floating/`)
+
+- **`DynamicIslandOverlay.kt`**: componente Compose tipo píldora renderizado
+  por `FloatingOverlayService`. Permite expandir/contraer los controles
+  (play/pause, anterior/siguiente, barra de progreso con *seek*, favorito,
+  acceso directo al ecualizador, abrir la app y cerrar), se puede arrastrar en
+  pantalla mediante `detectDragGestures` y se auto-colapsa tras 5 segundos de
+  inactividad (`AUTO_COLLAPSE_DELAY_MS = 5_000L`) cuando
+  `floatingAutoCollapse` está activo.
+- **`BubbleActivity.kt`**: `ComponentActivity` compacta y opcional que reutiliza
+  el mismo `PlaybackManager` y `PlaylistRepository` vía Koin para ofrecer
+  controles completos (portada, slider de progreso, shuffle, repeat, favorito,
+  acceso a EQ y app principal) sin duplicar la `MediaSession`.
+
+## Pantalla de sesión en bloqueo (`ui/lockscreen/`)
+
+- **`LockScreenSessionActivity.kt`**: `ComponentActivity` opcional mostrada
+  sobre el keyguard (`setShowWhenLocked`/`setTurnScreenOn` en API 27+,
+  fallback `FLAG_SHOW_WHEN_LOCKED`/`FLAG_TURN_SCREEN_ON` en API 24–26, sin
+  `FLAG_KEEP_SCREEN_ON`). Reutiliza `PlaybackManager`, `PlaylistRepository`,
+  `SettingsPreferences` y `DispatcherProvider` vía Koin sin duplicar
+  `MediaSession`. Al pulsar “Abrir app” o “EQ” sobre pantalla bloqueada usa
+  `KeyguardManager.requestDismissKeyguard(...)` en API 26+ (con fallback
+  directo en API 24–25).
+- **`LockScreenSessionScreen.kt`**: UI Compose ligera con `SongArtwork`
+  (Coil 3 puro), `CompactProgressSlider` (compartido en `ui/components/`),
+  controles de transporte, favorito, EQ, “Abrir app” y “Cerrar”. Se cierra con
+  `finish()` si `song == null` o si `lockScreenSessionEnabled` es `false`.
+
+## Ajustes (`ui/settings/`)
+
+`SettingsScreen` y `SettingsViewModel` gestionan las preferencias persistidas
+en `SettingsPreferences` (DataStore `settings_preferences`):
+
+- **Apariencia**: `themeMode` (`DARK`, `LIGHT`, `SYSTEM`),
+  `dynamicColorEnabled` y `accentPreset` (`INDIGO`, `CYAN`, `EMERALD`, `ROSE`,
+  `AMBER`).
+- **Notificaciones y controles Media3**:
+  `quickControlsNotificationEnabled`, `quickNotificationBehavior`
+  (`ALWAYS_WITH_SESSION` / `ONLY_WHILE_PLAYING`), `mediaNotifUseSeekButtons`,
+  `mediaNotifPrimaryExtra` y `mediaNotifSecondaryExtra` (`FAVORITE`, `SHUFFLE`,
+  `REPEAT`, `NONE`).
+- **Experiencia flotante**: `floatingMode` (`OVERLAY`, `BUBBLE`, `OFF`),
+  `autoShowFloatingOnBackground` y `floatingAutoCollapse`.
+- **Audio y reproducción**: `seekIncrementSeconds` (5, 10, 15 o 30 s),
+  `pauseOnHeadsetDisconnect`, `stopOnTaskRemoved`, `rememberPlaybackState` y
+  `lockScreenSessionEnabled`.

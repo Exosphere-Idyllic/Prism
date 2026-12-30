@@ -52,6 +52,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.prism.R
 import com.example.prism.core.util.resolveArtistName
 import com.example.prism.data.entity.Song
+import com.example.prism.data.preferences.SettingsPreferences
+import com.example.prism.data.preferences.SettingsState
 import com.example.prism.domain.model.LyricsSource
 import com.example.prism.domain.model.SongLyrics
 import com.example.prism.player.ABLoopState
@@ -83,6 +85,7 @@ import com.example.prism.ui.theme.PrismTheme
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.koin.androidx.compose.koinViewModel
+import org.koin.compose.koinInject
 
 private enum class ActivePlayerSheet {
     NONE,
@@ -101,9 +104,13 @@ fun PlayerScreen(
     onNavigateToEqualizer: () -> Unit = {},
     lyricsViewModel: LyricsViewModel = koinViewModel(),
     libraryViewModel: LibraryViewModel = koinViewModel(),
+    settingsPreferences: SettingsPreferences = koinInject(),
 ) {
     val currentSong by viewModel.currentSong.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val settings by settingsPreferences.settingsFlow.collectAsStateWithLifecycle(
+        initialValue = SettingsState()
+    )
     val isPlaying by viewModel.isPlayingState.collectAsStateWithLifecycle()
     val shuffleEnabled by viewModel.shuffleModeState.collectAsStateWithLifecycle()
     val repeatMode by viewModel.repeatModeState.collectAsStateWithLifecycle()
@@ -171,7 +178,7 @@ fun PlayerScreen(
             activeSheet = ActivePlayerSheet.VOLUME
         },
         onOpenDetails = onOpenDetails,
-        showLockScreenButton = currentSong != null,
+        showLockScreenButton = settings.lockScreenSessionEnabled && currentSong != null,
         onOpenLockScreen = {
             context.startActivity(LockScreenSessionActivity.createIntent(context))
         },

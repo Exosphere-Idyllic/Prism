@@ -70,8 +70,8 @@ class LockScreenSessionActivity : ComponentActivity() {
                     .collectAsStateWithLifecycle(initialValue = emptySet())
                 val scope = rememberCoroutineScope()
 
-                LaunchedEffect(song) {
-                    if (shouldFinishLockScreen(song, lockScreenEnabled = true)) {
+                LaunchedEffect(song, settings.lockScreenSessionEnabled) {
+                    if (shouldFinishLockScreen(song, settings.lockScreenSessionEnabled)) {
                         finish()
                     }
                 }
