@@ -21,7 +21,7 @@ import com.example.prism.data.preferences.SettingsState
 import com.example.prism.data.preferences.ThemeMode
 import com.example.prism.domain.repository.PlaylistRepository
 import com.example.prism.player.PlaybackManager
-import com.example.prism.player.notification.IndependentNotificationManager
+import com.example.prism.player.notification.NotificationConstants
 import com.example.prism.ui.theme.PrismTheme
 import kotlinx.coroutines.launch
 import org.koin.android.ext.android.inject
@@ -98,7 +98,7 @@ class LockScreenSessionActivity : ComponentActivity() {
                             }
                         },
                         onOpenEqualizer = {
-                            openMainActivityAfterKeyguard(target = IndependentNotificationManager.NAV_TARGET_EQUALIZER)
+                            openMainActivityAfterKeyguard(target = NotificationConstants.NAV_TARGET_EQUALIZER)
                         },
                         onOpenApp = { openMainActivityAfterKeyguard(target = null) },
                         onClose = { finish() },
@@ -135,7 +135,7 @@ class LockScreenSessionActivity : ComponentActivity() {
         val intent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
             if (target != null) {
-                putExtra(IndependentNotificationManager.EXTRA_NAV_TARGET, target)
+                putExtra(NotificationConstants.EXTRA_NAV_TARGET, target)
             }
         }
         startActivity(intent)

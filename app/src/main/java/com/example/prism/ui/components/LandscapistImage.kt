@@ -216,7 +216,7 @@ private fun rememberPrismImageComponent(
             +PlaceholderPlugin.Failure(source = painterResource(errorRes))
         }
         if (hasPaletteCallback) {
-            +PalettePlugin { palette -> onPaletteReady(palette) }
+            +PalettePlugin(useCache = true) { palette -> onPaletteReady(palette) }
         }
     }
 }

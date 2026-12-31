@@ -29,6 +29,31 @@ por muestra).
 - **Reproducción en segundo plano**: servicio `MediaSessionService` con
   controles en la pantalla de bloqueo, notificación multimedia y gestión
   automática de foco de audio.
+- **Notificación única de reproducción (`ID 1001`)**: canal unificado
+  `prism_playback_channel` que delega en la tarjeta nativa Media3
+  (`MediaStyle`, botones de búsqueda ±5/10/15/30 s y hasta 2 acciones extra:
+  favorito, shuffle o repetir) o, si se activa en Ajustes con permiso
+  `POST_NOTIFICATIONS`, en una notificación personalizada con
+  `DecoratedCustomViewStyle` (`RemoteViews` colapsada y expandida con portada,
+  favorito, EQ y modo flotante).
+- **Pantalla de sesión en bloqueo**: `LockScreenSessionActivity` ofrece
+  controles Compose opcionales sobre el keyguard (`setShowWhenLocked` /
+  `setTurnScreenOn` en API 27+, fallback de flags en API 24–26, sin
+  `FLAG_KEEP_SCREEN_ON`) reutilizando `PlaybackManager` vía Koin sin duplicar
+  `MediaSession`. Al abrir la app o el EQ con el dispositivo bloqueado
+  solicita desbloqueo mediante `KeyguardManager.requestDismissKeyguard`.
+- **Funciones flotantes**: píldora superpuesta *Dynamic Island* arrastrable
+  (`FloatingOverlayService`) con respeto a insets de barra de estado/cutout,
+  redimensionado dinámico de ventana, slider compacto, reinicio de
+  auto-colapso (5 s) al interactuar, o ventana compacta opcional
+  (`BubbleActivity`), sin duplicar el estado de `MediaSession`.
+- **Herramientas de reproducción extendidas**: bucle A-B, temporizador de
+  apagado con fade-out de 3 s, presets de velocidad (0.5x–2.0x), control de
+  volumen del sistema sincronizado y diálogo de detalles técnicos del archivo
+  (`SongDetailsResolver`).
+- **Ajustes**: tema, colores dinámicos, preset de acento, modo de
+  notificación, experiencia flotante, controles en bloqueo y opciones de
+  audio/reproducción persistidos en `SettingsPreferences` (DataStore).
 - **Ecualizador paramétrico**: 10 bandas ISO en modo simple o 8 bandas
   totalmente paramétricas (frecuencia, ganancia, Q, tipo de filtro) en modo
   avanzado, con una curva de respuesta `|H(f)|` dibujada en Canvas y un motor
@@ -37,7 +62,9 @@ por muestra).
   (ID3 USLT/SYLT) y carga de archivos `.lrc` externos, con sincronización por
   timestamp.
 - **Portadas personalizadas**: el usuario puede sustituir la carátula de una
-  canción o álbum por una imagen propia (local o remota vía HTTP).
+  canción o álbum por una imagen propia (local o remota vía HTTP). Soporta
+  imágenes estáticas, **SVG**, **GIF** y **WebP animado** mediante Coil 3 y
+  `ArtworkFormatDetector` sin rasterizar ni perder animación.
 - **Playlists y favoritos**: creación de playlists, orden estable de
   canciones y una playlist "Favorites" gestionada de forma atómica.
 
@@ -68,10 +95,10 @@ un módulo `player` que corre en un servicio independiente del ciclo de vida de
 la UI, comunicado por `MediaSession`/`MediaController` (IPC) en lugar de
 comunicación directa en proceso.
 
-Ver [`README.md`](../README.md) para la vista general de módulos y
-[`docs/modules/`](./modules) para el detalle de cada uno. La arquitectura del
+Ver [`README.md`](README.md) para la vista general de módulos y los
+documentos de esta carpeta para el detalle de cada uno. La arquitectura del
 ecualizador en particular está documentada en detalle en
-[`EQUALIZER_ARCHITECTURE.md`](./EQUALIZER_ARCHITECTURE.md).
+[`EQUALIZER_ARCHITECTURE.md`](EQUALIZER_ARCHITECTURE.md).
 
 ## Organización del repositorio
 

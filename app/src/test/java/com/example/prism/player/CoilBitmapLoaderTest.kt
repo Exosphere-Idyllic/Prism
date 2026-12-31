@@ -26,6 +26,11 @@ class CoilBitmapLoaderTest {
         assertTrue(loader.supportsMimeType("image/jpeg"))
         assertTrue(loader.supportsMimeType("image/png"))
         assertTrue(loader.supportsMimeType("image/webp"))
+        assertTrue(loader.supportsMimeType("image/svg+xml"))
+        assertTrue(loader.supportsMimeType("image/gif"))
+        assertTrue(loader.supportsMimeType("image/avif"))
+        assertTrue(loader.supportsMimeType("image/heic"))
+        assertTrue(loader.supportsMimeType("image/heif"))
     }
 
     @Test

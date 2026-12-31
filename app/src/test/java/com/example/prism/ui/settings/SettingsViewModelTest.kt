@@ -3,7 +3,6 @@ package com.example.prism.ui.settings
 import com.example.prism.data.preferences.AccentPreset
 import com.example.prism.data.preferences.FloatingExperienceMode
 import com.example.prism.data.preferences.MediaNotificationAction
-import com.example.prism.data.preferences.QuickNotificationBehavior
 import com.example.prism.data.preferences.SettingsPreferences
 import com.example.prism.data.preferences.SettingsState
 import com.example.prism.data.preferences.ThemeMode
@@ -66,7 +65,6 @@ class SettingsViewModelTest {
 
     @Test
     fun setMediaAndPlaybackSettings_delegateToPreferences() = runTest {
-        viewModel.setQuickNotificationBehavior(QuickNotificationBehavior.ONLY_WHILE_PLAYING)
         viewModel.setMediaNotifUseSeekButtons(true)
         viewModel.setAutoShowFloatingOnBackground(true)
         viewModel.setFloatingAutoCollapse(false)
@@ -77,7 +75,6 @@ class SettingsViewModelTest {
         viewModel.setLockScreenSessionEnabled(false)
         testDispatcher.scheduler.advanceUntilIdle()
 
-        coVerify(exactly = 1) { preferences.setQuickNotificationBehavior(QuickNotificationBehavior.ONLY_WHILE_PLAYING) }
         coVerify(exactly = 1) { preferences.setMediaNotifUseSeekButtons(true) }
         coVerify(exactly = 1) { preferences.setAutoShowFloatingOnBackground(true) }
         coVerify(exactly = 1) { preferences.setFloatingAutoCollapse(false) }

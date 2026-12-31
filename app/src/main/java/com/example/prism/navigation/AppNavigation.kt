@@ -9,7 +9,9 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Modifier
+import com.example.prism.player.notification.NotificationConstants
 import org.koin.androidx.compose.koinViewModel
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberNavBackStack
@@ -22,6 +24,7 @@ import com.example.prism.ui.library.SongListScreen
 import com.example.prism.ui.player.PlaybackViewModel
 import com.example.prism.ui.player.PlayerScreen
 import com.example.prism.ui.playlist.PlaylistDetailScreen
+import com.example.prism.ui.settings.SettingsScreen
 
 private const val TRANSITION_DURATION = 320
 
@@ -48,10 +51,22 @@ private val backExit = slideOutHorizontally(
 ) + fadeOut(animationSpec = tween(durationMillis = TRANSITION_DURATION / 2))
 
 @Composable
-fun MainNavigation() {
+fun MainNavigation(
+    pendingNavTarget: String? = null,
+    onNavTargetConsumed: () -> Unit = {},
+) {
     val backStack = rememberNavBackStack(SongList)
     val playbackViewModel: PlaybackViewModel = koinViewModel()
     val libraryViewModel: LibraryViewModel = koinViewModel()
+
+    LaunchedEffect(pendingNavTarget) {
+        if (pendingNavTarget == NotificationConstants.NAV_TARGET_EQUALIZER) {
+            if (backStack.lastOrNull() != Equalizer) {
+                backStack.add(Equalizer)
+            }
+            onNavTargetConsumed()
+        }
+    }
 
     NavDisplay(
         backStack = backStack,
@@ -73,6 +88,7 @@ fun MainNavigation() {
                     },
                     onNavigateToArtist = { name -> backStack.add(ArtistDetail(name)) },
                     onNavigateToPlaylist = { id, name -> backStack.add(PlaylistDetail(id, name)) },
+                    onNavigateToSettings = { backStack.add(Settings) },
                     modifier = Modifier.fillMaxSize()
                 )
             }
@@ -86,6 +102,12 @@ fun MainNavigation() {
             }
             entry<Equalizer> {
                 EqualizerScreen(
+                    onBack = { backStack.removeLastOrNull() },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            entry<Settings> {
+                SettingsScreen(
                     onBack = { backStack.removeLastOrNull() },
                     modifier = Modifier.fillMaxSize()
                 )

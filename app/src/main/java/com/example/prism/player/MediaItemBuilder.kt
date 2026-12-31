@@ -1,11 +1,10 @@
 package com.example.prism.player
 
-import android.content.ContentUris
 import android.net.Uri
-import android.provider.MediaStore
 import androidx.core.net.toUri
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import com.example.prism.data.artwork.PrismArtworkUri
 import com.example.prism.data.entity.Song
 
 /**
@@ -14,16 +13,20 @@ import com.example.prism.data.entity.Song
  *
  * Artwork URI resolution order:
  *  1. [Song.customArtworkUri] (user-selected custom art — highest priority)
- *  2. [Song.artworkUri] (album artwork URI if already populated)
- *  3. MediaStore album art URI by [Song.albumId]
- *  4. [Song.mediaUri] (direct song URI in MediaStore.Audio.Media)
- *  5. null (fallback to default in UI)
+ *  2. [PrismArtworkUri.forSong] (internal `prism-art://` URI resolved in-process by Coil,
+ *     avoiding main-thread `content://` permission checks)
  */
 fun Song.toMediaItem(): MediaItem {
-    val parsedArtworkUri: Uri? = when {
-        customArtworkUri.startsWith("file://") -> customArtworkUri.toUri()
-        else -> null
-    }
+    val parsedArtworkUri: Uri? = customArtworkUri
+        .trim()
+        .takeIf { uri ->
+            uri.startsWith("file://", ignoreCase = true) ||
+                uri.startsWith("content://", ignoreCase = true) ||
+                uri.startsWith("http://", ignoreCase = true) ||
+                uri.startsWith("https://", ignoreCase = true)
+        }
+        ?.toUri()
+        ?: id.takeIf { it.isNotBlank() }?.let { PrismArtworkUri.forSong(it) }
 
     val metadata = MediaMetadata.Builder()
         .setTitle(title)

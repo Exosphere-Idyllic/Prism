@@ -63,21 +63,38 @@ class PrismApplication : Application(), SingletonImageLoader.Factory {
         val appScope: CoroutineScope = get()
         val dispatchers: DispatcherProvider = get()
         val processLifecycle = ProcessLifecycleOwner.get().lifecycle
+        var initialized = false
         processLifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
-                processLifecycle.removeObserver(this)
-                appScope.launch(dispatchers.io) {
-                    SingletonImageLoader.get(this@PrismApplication)
-                    val scannerRepository: ScannerRepository = get()
-                    scannerRepository.startObserving()
+                if (!initialized) {
+                    initialized = true
+                    appScope.launch(dispatchers.io) {
+                        SingletonImageLoader.get(this@PrismApplication)
+                        val scannerRepository: ScannerRepository = get()
+                        scannerRepository.startObserving()
+                    }
+                } else {
+                    get<com.example.prism.player.floating.FloatingExperienceController>().hideIfAutoShown()
                 }
             }
-        })
-        processLifecycle.addObserver(object : DefaultLifecycleObserver {
+
             override fun onStop(owner: LifecycleOwner) {
                 appScope.launch(dispatchers.io + NonCancellable) {
                     get<EqualizerRepository>().flush()
                     get<DatabaseMaintenance>().optimize()
+                }
+                appScope.launch(dispatchers.main) {
+                    val settings = get<com.example.prism.data.preferences.SettingsPreferences>().getSettings()
+                    val playbackManager = get<com.example.prism.player.PlaybackManager>()
+                    val floatingController = get<com.example.prism.player.floating.FloatingExperienceController>()
+                    if (
+                        settings.floatingMode == com.example.prism.data.preferences.FloatingExperienceMode.OVERLAY &&
+                        settings.autoShowFloatingOnBackground &&
+                        playbackManager.isPlayingState.value &&
+                        com.example.prism.player.floating.OverlayPermissionHelper.canDrawOverlays(this@PrismApplication)
+                    ) {
+                        floatingController.showAuto()
+                    }
                 }
             }
         })
@@ -118,12 +135,18 @@ class PrismApplication : Application(), SingletonImageLoader.Factory {
             .decoderCoroutineContext(kotlinx.coroutines.Dispatchers.Default.limitedParallelism(4))
             .components {
                 add(coil3.network.okhttp.OkHttpNetworkFetcherFactory())
+                add(coil3.svg.SvgDecoder.Factory())
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                    add(coil3.gif.AnimatedImageDecoder.Factory())
+                } else {
+                    add(coil3.gif.GifDecoder.Factory())
+                }
                 add(SongArtworkKeyer())
                 add(AlbumArtworkKeyer())
                 add(com.example.prism.data.artwork.MediaStoreArtworkKeyer())
                 add(AlbumArtFetcher.SongFactory())
                 add(AlbumArtFetcher.AlbumFactory())
-                add(AlbumArtFetcher.UriFactory())
+                add(AlbumArtFetcher.UriFactory(libraryRepositoryProvider = { get() }))
             }
             .build()
     }

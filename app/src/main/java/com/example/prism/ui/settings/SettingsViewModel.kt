@@ -10,7 +10,6 @@ import androidx.lifecycle.viewModelScope
 import com.example.prism.data.preferences.AccentPreset
 import com.example.prism.data.preferences.FloatingExperienceMode
 import com.example.prism.data.preferences.MediaNotificationAction
-import com.example.prism.data.preferences.QuickNotificationBehavior
 import com.example.prism.data.preferences.SettingsPreferences
 import com.example.prism.data.preferences.SettingsState
 import com.example.prism.data.preferences.ThemeMode
@@ -76,12 +75,6 @@ class SettingsViewModel(
     fun setQuickControlsNotificationEnabled(enabled: Boolean) {
         viewModelScope.launch {
             settingsPreferences.setQuickControlsNotificationEnabled(enabled)
-        }
-    }
-
-    fun setQuickNotificationBehavior(behavior: QuickNotificationBehavior) {
-        viewModelScope.launch {
-            settingsPreferences.setQuickNotificationBehavior(behavior)
         }
     }
 

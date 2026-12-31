@@ -117,6 +117,28 @@ de suministrarla a la cláusula `MATCH`:
    Las consultas FTS ordenan los resultados alfabéticamente (`ORDER BY title ASC`, `ORDER BY albumName ASC`,
    `ORDER BY name ASC`) en lugar de ranking por BM25, optimizado para bibliotecas de música personales.
 
+---
+
+## Utilidades adicionales en `data/`
+
+- **`ArtworkFormatDetector`** (`data/artwork/ArtworkFormatDetector.kt`):
+  inspector ligero de *magic bytes* para detectar SVG, GIF y WebP animado
+  (cabecera `RIFF....WEBP` + bit de animación `VP8X`). Permite conservar los
+  bytes originales intactos en la caché de disco y en `filesDir/covers/` sin
+  rasterizarlos ni perder animación/vectorialidad.
+- **`SongDetailsResolver`** (`data/media/SongDetailsResolver.kt`): resuelve
+  bajo demanda metadatos técnicos y de archivo de una `Song` (nombre, ruta,
+  tamaño, MIME type, bitrate, sample rate, fecha de modificación) consultando
+  `ContentResolver` y `MediaMetadataRetriever` en `dispatchers.io`, sin
+  requerir columnas extra ni migraciones de esquema en Room.
+- **`SettingsPreferences`** (`data/preferences/SettingsPreferences.kt`):
+  almacén DataStore (`settings_preferences`) con `SettingsState` para tema,
+  colores dinámicos, acento, comportamiento de notificaciones y Media3,
+  experiencia flotante, controles en pantalla de bloqueo
+  (`lockScreenSessionEnabled`, default `true`) y opciones de
+  reproducción/audio. Incluye migración única (`single_notification_migrated`)
+  que establece `quickControlsNotificationEnabled = false` por defecto.
+
 ### Cómo añadir una nueva columna al índice en el futuro
 Para incorporar un campo adicional a cualquiera de las tablas FTS:
 1. Crear una migración manual `N → N+1` en `AppDatabase`.

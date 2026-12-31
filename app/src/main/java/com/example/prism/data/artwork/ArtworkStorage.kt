@@ -3,6 +3,7 @@ package com.example.prism.data.artwork
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.media.ExifInterface
 import android.net.Uri
@@ -22,9 +23,11 @@ class ArtworkStorage(
      * Copies an image from a content URI (e.g., from Android PhotoPicker) into internal app storage
      * so that permission grants do not expire when the app process is terminated or recreated.
      *
-     * Validates that the stream decodes as a real bitmap, applies EXIF orientation if present,
-     * downscales oversized images to at most [MAX_COVER_DIMENSION] px on the longest edge, and
-     * re-encodes using WebP (API 30+) or JPEG to avoid multi-megabyte bloat on disk.
+     * - Preserves vector (`SVG`) and animated (`GIF`, animated `WebP`) files intact when under
+     *   [MAX_PRESERVED_ANIMATED_BYTES].
+     * - For static raster images (JPEG, PNG, WebP, HEIF, AVIF), downscales oversized images to at
+     *   most [MAX_COVER_DIMENSION] px (`1024 px`) and re-encodes to `WEBP_LOSSY` Q88 (API 30+) or
+     *   JPEG Q90 (API < 30).
      *
      * Returns a `file://` URI string pointing to the persistent copy, or `null` on failure.
      */
@@ -48,31 +51,33 @@ class ArtworkStorage(
                 return@withContext null
             }
 
-            // Probe image bounds without allocating pixel memory.
-            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(tempFile.absolutePath, boundsOpts)
-            if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) {
-                return@withContext null
+            // Preserve SVG / GIF / animated WebP originals without rasterizing.
+            val mimeType = try { context.contentResolver.getType(sourceUri) } catch (_: Exception) { null }
+            val headerBytes = readHeaderBytes(tempFile, 1024)
+            val preserved = ArtworkFormatDetector.detectPreservedExtension(headerBytes, mimeType)
+            if (preserved != null && tempFile.length() <= MAX_PRESERVED_ANIMATED_BYTES) {
+                val (ext, _) = preserved
+                val fileName = "cover_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}.$ext"
+                val finalFile = File(coversDir, fileName)
+                targetFile = finalFile
+                if (!tempFile.renameTo(finalFile)) {
+                    tempFile.copyTo(finalFile, overwrite = true)
+                    tempFile.delete()
+                }
+                return@withContext finalFile.toURI().toString()
             }
 
-            val decodeOpts = BitmapFactory.Options().apply {
-                inSampleSize = calculateInSampleSize(
-                    width = boundsOpts.outWidth,
-                    height = boundsOpts.outHeight,
-                    maxDimension = MAX_COVER_DIMENSION,
-                )
-            }
-            decoded = BitmapFactory.decodeFile(tempFile.absolutePath, decodeOpts)
-                ?: return@withContext null
-
-            oriented = applyExifOrientation(tempFile, decoded)
+            // Decode static raster image (ImageDecoder on API 28+ applies EXIF automatically).
+            val (decodedBmp, alreadyOriented) = decodeStaticBitmap(tempFile) ?: return@withContext null
+            decoded = decodedBmp
+            oriented = if (alreadyOriented) decodedBmp else applyExifOrientationIfNeeded(tempFile, decodedBmp)
             scaled = scaleDownIfNeeded(oriented, MAX_COVER_DIMENSION)
 
-            val (format, ext) = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                Bitmap.CompressFormat.WEBP_LOSSY to "webp"
+            val (format, ext, quality) = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                Triple(Bitmap.CompressFormat.WEBP_LOSSY, "webp", COMPRESS_QUALITY)
             } else {
                 @Suppress("DEPRECATION")
-                Bitmap.CompressFormat.JPEG to "jpg"
+                Triple(Bitmap.CompressFormat.JPEG, "jpg", JPEG_FALLBACK_QUALITY)
             }
 
             val fileName = "cover_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}.$ext"
@@ -80,7 +85,7 @@ class ArtworkStorage(
             targetFile = finalFile
 
             val compressed = FileOutputStream(finalFile).use { out ->
-                scaled.compress(format, COMPRESS_QUALITY, out)
+                scaled.compress(format, quality, out)
             }
             if (!compressed) {
                 finalFile.delete()
@@ -96,6 +101,56 @@ class ArtworkStorage(
             if (oriented != null && oriented !== decoded) oriented.recycle()
             decoded?.recycle()
             if (tempFile.exists()) tempFile.delete()
+        }
+    }
+
+    private fun decodeStaticBitmap(file: File): Pair<Bitmap, Boolean>? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            try {
+                val source = ImageDecoder.createSource(file)
+                val bmp = ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    val maxSide = maxOf(info.size.width, info.size.height)
+                    if (maxSide > MAX_COVER_DIMENSION) {
+                        val scale = MAX_COVER_DIMENSION.toFloat() / maxSide.toFloat()
+                        val targetW = (info.size.width * scale).toInt().coerceAtLeast(1)
+                        val targetH = (info.size.height * scale).toInt().coerceAtLeast(1)
+                        decoder.setTargetSize(targetW, targetH)
+                    }
+                }
+                return bmp to true
+            } catch (_: Throwable) {
+                // Fallback to BitmapFactory (e.g. JVM Robolectric or unsupported codec quirks).
+            }
+        }
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, boundsOpts)
+        if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) {
+            return null
+        }
+        val decodeOpts = BitmapFactory.Options().apply {
+            inSampleSize = calculateInSampleSize(
+                width = boundsOpts.outWidth,
+                height = boundsOpts.outHeight,
+                maxDimension = MAX_COVER_DIMENSION,
+            )
+        }
+        val bmp = BitmapFactory.decodeFile(file.absolutePath, decodeOpts) ?: return null
+        return bmp to false
+    }
+
+    private fun readHeaderBytes(file: File, maxBytes: Int): ByteArray {
+        val len = minOf(file.length(), maxBytes.toLong()).toInt()
+        if (len <= 0) return ByteArray(0)
+        val buffer = ByteArray(len)
+        file.inputStream().use { input ->
+            var offset = 0
+            while (offset < len) {
+                val read = input.read(buffer, offset, len - offset)
+                if (read <= 0) break
+                offset += read
+            }
+            return if (offset == len) buffer else buffer.copyOf(offset)
         }
     }
 
@@ -208,7 +263,7 @@ class ArtworkStorage(
         return inSampleSize
     }
 
-    private fun applyExifOrientation(file: File, bitmap: Bitmap): Bitmap {
+    private fun applyExifOrientationIfNeeded(file: File, bitmap: Bitmap): Bitmap {
         val orientation = try {
             ExifInterface(file.absolutePath).getAttributeInt(
                 ExifInterface.TAG_ORIENTATION,
@@ -253,8 +308,10 @@ class ArtworkStorage(
         private const val TEMP_PREFIX = "tmp_"
         internal const val MAX_COVER_DIMENSION = 1024
         internal const val MAX_SOURCE_IMAGE_BYTES = 20L * 1024 * 1024 // 20 MiB cap
+        internal const val MAX_PRESERVED_ANIMATED_BYTES = 5L * 1024 * 1024 // 5 MiB cap for raw SVG/GIF/anim WebP
         internal const val MAX_CUSTOM_URI_LENGTH = 2048
         private const val COMPRESS_QUALITY = 88
+        private const val JPEG_FALLBACK_QUALITY = 90
         internal const val ORPHAN_GRACE_PERIOD_MS = 5 * 60 * 1000L
 
         private val defaultInstance by lazy { ArtworkStorage(DefaultDispatcherProvider()) }

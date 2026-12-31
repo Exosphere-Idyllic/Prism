@@ -15,11 +15,17 @@ import com.example.prism.domain.repository.PlaylistRepository
 import com.example.prism.domain.repository.ScannerRepository
 import com.example.prism.data.preferences.EqualizerPreferences
 import com.example.prism.data.preferences.PlaybackPreferences
+import com.example.prism.data.preferences.SettingsPreferences
 import com.example.prism.data.repository.EqualizerRepositoryImpl
 import com.example.prism.domain.repository.EqualizerRepository
 import com.example.prism.player.CustomCommandDispatcher
 import com.example.prism.player.PlaybackManager
 import com.example.prism.player.PlaybackManagerImpl
+import com.example.prism.player.PlaybackSessionCoordinator
+import com.example.prism.player.SystemVolumeController
+import com.example.prism.data.media.SongDetailsResolver
+import com.example.prism.player.floating.FloatingExperienceController
+import com.example.prism.player.floating.OverlayFloatingController
 import com.example.prism.player.ProgressTracker
 import com.example.prism.player.effects.EqualizerAudioProcessor
 import com.example.prism.player.effects.EqualizerController
@@ -28,6 +34,7 @@ import com.example.prism.ui.equalizer.EqualizerViewModel
 import com.example.prism.ui.library.LibraryViewModel
 import com.example.prism.ui.player.LyricsViewModel
 import com.example.prism.ui.player.PlaybackViewModel
+import com.example.prism.ui.settings.SettingsViewModel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
@@ -52,6 +59,12 @@ val appModule = module {
             context = appContext,
             artworkStorage = artworkStorage,
             onArtworkChanged = { AlbumArtFetcher.clearNegativeCache() },
+            onSongArtworkUpdated = { songId ->
+                get<PlaybackManager>().refreshSongMetadata(songId)
+            },
+            onAlbumCoverUpdated = { albumId ->
+                get<PlaybackManager>().refreshAlbumMetadata(albumId)
+            },
             onOldArtworkReplaced = { oldUri ->
                 appScope.launch(appDispatchers.io + NonCancellable) {
                     artworkStorage.deleteIfInternalFile(appContext, oldUri)
@@ -76,6 +89,14 @@ val appModule = module {
 
     single { PlaybackPreferences(context = get()) }
 
+    single { SettingsPreferences(context = get()) }
+
+    single { PlaybackSessionCoordinator() }
+
+    single { SystemVolumeController(context = get(), dispatchers = get(), scope = get()) }
+
+    single { SongDetailsResolver(context = get(), dispatchers = get()) }
+
     single { ProgressTracker(dispatchers = get(), scope = get()) }
 
     single {
@@ -88,6 +109,8 @@ val appModule = module {
             scope = get(),
             progressTracker = get(),
             scannerRepository = get<ScannerRepository>(),
+            sessionCoordinator = get(),
+            settingsPreferences = get(),
         )
     }
     single<PlaybackManager> { get<PlaybackManagerImpl>() }
@@ -130,13 +153,33 @@ val appModule = module {
             dispatchers = get(),
         )
     }
-    viewModel { PlaybackViewModel(playbackManager = get()) }
+    viewModel {
+        PlaybackViewModel(
+            playbackManager = get(),
+            volumeController = get(),
+            songDetailsResolver = get(),
+        )
+    }
     viewModel { LyricsViewModel(lyricsRepository = get(), dispatchers = get()) }
     viewModel {
         EqualizerViewModel(
             repository = get<EqualizerRepository>(),
             controller = get<EqualizerController>(),
             dispatchers = get<DispatcherProvider>(),
+        )
+    }
+
+    single<FloatingExperienceController> {
+        OverlayFloatingController(
+            context = get(),
+            settingsPreferences = get(),
+        )
+    }
+
+    viewModel {
+        SettingsViewModel(
+            settingsPreferences = get(),
+            floatingController = get(),
         )
     }
 }

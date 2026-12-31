@@ -1,0 +1,14 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:tint="#FFFFFF"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Monochrome prism triangle outline + refracted inner beam for status bar notifications -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M12,2.5L2.2,19.5c-0.38,0.66 0.1,1.5 0.87,1.5h17.86c0.77,0 1.25,-0.84 0.87,-1.5L12,2.5zM12,6.55L18.18,17.27c0.19,0.33 -0.05,0.73 -0.43,0.73H6.25c-0.38,0 -0.62,-0.4 -0.43,-0.73L12,6.55z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M12,10.2l-2.6,5.8h5.2z" />
+</vector>

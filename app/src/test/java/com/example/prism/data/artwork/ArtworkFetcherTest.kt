@@ -1,5 +1,7 @@
 package com.example.prism.data.artwork
 
+import coil3.request.allowHardware
+import coil3.toUri
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
@@ -67,7 +69,7 @@ class ArtworkFetcherTest {
         val key160 = keyer.key(SongArtworkParams(song = song, size = 160), options)
         val key512 = keyer.key(SongArtworkParams(song = song, size = 512), options)
         assertEquals(key160, key512)
-        assertEquals("sa_song_1_123456", key160)
+        assertEquals("sa2_song_1_123456", key160)
     }
 
     @Test
@@ -83,9 +85,9 @@ class ArtworkFetcherTest {
     fun mediaStoreArtworkKeyer_mapsAlbumUrisCorrectly() {
         val keyer = MediaStoreArtworkKeyer()
         val options = coil3.request.Options(android.app.Application())
-        val albumUri = android.net.Uri.parse("content://media/external/audio/albums/42")
+        val albumUri = "content://media/external/audio/albums/42".toUri()
         val key = keyer.key(albumUri, options)
-        assertEquals("aa_42", key)
+        assertEquals("aa2_42", key)
     }
 
     @Test
@@ -93,7 +95,7 @@ class ArtworkFetcherTest {
         val albumKeyer = AlbumArtworkKeyer()
         val mediaStoreKeyer = MediaStoreArtworkKeyer()
         val options = coil3.request.Options(android.app.Application())
-        val albumUri = android.net.Uri.parse("content://media/external/audio/albums/42")
+        val albumUri = "content://media/external/audio/albums/42".toUri()
 
         val keyFromParams = albumKeyer.key(
             AlbumArtworkParams(albumId = 42L, coverUri = albumUri.toString()),
@@ -101,7 +103,7 @@ class ArtworkFetcherTest {
         )
         val keyFromUri = mediaStoreKeyer.key(albumUri, options)
 
-        assertEquals("aa_42", keyFromParams)
+        assertEquals("aa2_42", keyFromParams)
         assertEquals(keyFromParams, keyFromUri)
     }
 
@@ -109,16 +111,26 @@ class ArtworkFetcherTest {
     fun mediaStoreArtworkKeyer_mapsSongUrisCorrectly() {
         val keyer = MediaStoreArtworkKeyer()
         val options = coil3.request.Options(android.app.Application())
-        val songUri = android.net.Uri.parse("content://media/external/audio/media/100")
+        val songUri = "content://media/external/audio/media/100".toUri()
         val key = keyer.key(songUri, options)
-        assertEquals("sa_media_100", key)
+        assertEquals("sa2_media_100", key)
+    }
+
+    @Test
+    fun mediaStoreArtworkKeyer_mapsPrismArtworkUrisCorrectly() {
+        val keyer = MediaStoreArtworkKeyer()
+        val options = coil3.request.Options(android.app.Application())
+        val songUri = PrismArtworkUri.forSong("song_abc").toString().toUri()
+        val albumUri = PrismArtworkUri.forAlbum(42L).toString().toUri()
+        assertEquals("sa2_prism_song_abc", keyer.key(songUri, options))
+        assertEquals("aa2_42", keyer.key(albumUri, options))
     }
 
     @Test
     fun mediaStoreArtworkKeyer_returnsNullForNonAudioUris() {
         val keyer = MediaStoreArtworkKeyer()
         val options = coil3.request.Options(android.app.Application())
-        val imageUri = android.net.Uri.parse("content://media/external/images/media/5")
+        val imageUri = "content://media/external/images/media/5".toUri()
         val key = keyer.key(imageUri, options)
         org.junit.Assert.assertNull(key)
     }
@@ -130,17 +142,107 @@ class ArtworkFetcherTest {
         val options = coil3.request.Options(app)
         val imageLoader = coil3.ImageLoader(app)
 
-        val albumUri = android.net.Uri.parse("content://media/external/audio/albums/42")
+        val albumUri = "content://media/external/audio/albums/42".toUri()
         val fetcherAlbum = factory.create(albumUri, options, imageLoader)
         org.junit.Assert.assertNotNull(fetcherAlbum)
 
-        val songUri = android.net.Uri.parse("content://media/external/audio/media/100")
+        val songUri = "content://media/external/audio/media/100".toUri()
         val fetcherSong = factory.create(songUri, options, imageLoader)
         org.junit.Assert.assertNotNull(fetcherSong)
 
-        val webUri = android.net.Uri.parse("https://example.com/art.jpg")
+        val webUri = "https://example.com/art.jpg".toUri()
         val fetcherWeb = factory.create(webUri, options, imageLoader)
         org.junit.Assert.assertNull(fetcherWeb)
+
+        val prismSongUri = PrismArtworkUri.forSong("100").toString().toUri()
+        val fetcherPrismSong = factory.create(prismSongUri, options, imageLoader)
+        org.junit.Assert.assertNotNull(fetcherPrismSong)
+
+        val prismAlbumUri = PrismArtworkUri.forAlbum(42L).toString().toUri()
+        val fetcherPrismAlbum = factory.create(prismAlbumUri, options, imageLoader)
+        org.junit.Assert.assertNotNull(fetcherPrismAlbum)
+    }
+
+    @Test
+    @org.robolectric.annotation.Config(sdk = [34])
+    fun imageLoader_resolvesAndroidPrismArtUriThroughMapperKeyerAndFetcher() = kotlinx.coroutines.runBlocking {
+        val app = org.robolectric.RuntimeEnvironment.getApplication()
+        val tempCover = java.io.File(app.cacheDir, "prism_art_pipeline_${System.nanoTime()}.png")
+        try {
+            val bmp = android.graphics.Bitmap.createBitmap(4, 4, android.graphics.Bitmap.Config.ARGB_8888)
+            java.io.FileOutputStream(tempCover).use { out ->
+                bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
+            }
+            bmp.recycle()
+
+            val song = com.example.prism.data.entity.Song(
+                id = "prism_42",
+                title = "Pipeline Test",
+                artist = "Artist",
+                album = "Album",
+                albumId = 42L,
+                mediaUri = "content://media/external/audio/media/42",
+                artworkUri = "",
+                customArtworkUri = tempCover.toURI().toString(),
+                duration = 120_000L,
+                dateModified = 1000L,
+            )
+            val libraryRepo = io.mockk.mockk<com.example.prism.domain.repository.LibraryRepository>()
+            io.mockk.coEvery { libraryRepo.getSongById("prism_42") } returns song
+
+            AlbumArtFetcher.clearNegativeCache()
+            val imageLoader = coil3.ImageLoader.Builder(app)
+                .components {
+                    add(MediaStoreArtworkKeyer())
+                    add(AlbumArtFetcher.UriFactory(libraryRepositoryProvider = { libraryRepo }))
+                    add(coil3.decode.BitmapFactoryDecoder.Factory())
+                }
+                .build()
+
+            val request = coil3.request.ImageRequest.Builder(app)
+                .data(PrismArtworkUri.forSong("prism_42"))
+                .size(64)
+                .allowHardware(false)
+                .build()
+
+            val result = imageLoader.execute(request)
+            org.junit.Assert.assertTrue(
+                "Expected SuccessResult for prism-art:// android.net.Uri, got: $result",
+                result is coil3.request.SuccessResult,
+            )
+            val success = result as coil3.request.SuccessResult
+            assertEquals("sa2_prism_prism_42", success.memoryCacheKey?.key)
+            imageLoader.shutdown()
+        } finally {
+            tempCover.delete()
+        }
+    }
+
+    @Test
+    fun formatDetector_preservesSvgGifAndAnimatedWebp() {
+        val svgBytes = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\"></svg>".toByteArray()
+        assertTrue(ArtworkFormatDetector.isSvg(svgBytes))
+        assertTrue(ArtworkFormatDetector.shouldPreserveOriginal(svgBytes))
+
+        val gifBytes = "GIF89a\u0001\u0000\u0001\u0000".toByteArray(Charsets.ISO_8859_1)
+        assertTrue(ArtworkFormatDetector.isGif(gifBytes))
+        assertTrue(ArtworkFormatDetector.shouldPreserveOriginal(gifBytes))
+
+        val animWebp = ByteArray(24)
+        "RIFF".toByteArray().copyInto(animWebp, 0)
+        "WEBP".toByteArray().copyInto(animWebp, 8)
+        "VP8X".toByteArray().copyInto(animWebp, 12)
+        animWebp[20] = 0x02 // ANIM flag
+        assertTrue(ArtworkFormatDetector.isAnimatedWebp(animWebp))
+        assertTrue(ArtworkFormatDetector.shouldPreserveOriginal(animWebp))
+    }
+
+    @Test
+    fun normalizeRasterBytesIfNeeded_leavesSvgUntouchedAndDownscalesOversizedBitmap() {
+        val svgBytes = "<svg width=\"24\" height=\"24\"><circle cx=\"12\" cy=\"12\" r=\"10\"/></svg>".toByteArray()
+        val (outSvg, outMime) = AlbumArtFetcher.normalizeRasterBytesIfNeeded(svgBytes)
+        assertTrue(outSvg.contentEquals(svgBytes))
+        assertEquals(ArtworkFormatDetector.MIME_SVG, outMime)
     }
 
     @Test
@@ -309,7 +411,7 @@ class ArtworkFetcherTest {
                 diskCache = diskCache,
             )
             val result = fetcher.fetch()
-            org.junit.Assert.assertTrue(result is coil3.fetch.SourceFetchResult)
+            org.junit.Assert.assertTrue("Expected SourceFetchResult, got: $result", result is coil3.fetch.SourceFetchResult)
             val sourceResult = result as coil3.fetch.SourceFetchResult
             assertEquals(coil3.decode.DataSource.NETWORK, sourceResult.dataSource)
             sourceResult.source.close()

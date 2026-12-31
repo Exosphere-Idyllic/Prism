@@ -142,8 +142,8 @@
     <string name="settings_accent_color">Accent color</string>
 
     <string name="settings_section_notifications">Notifications &amp; Floating</string>
-    <string name="settings_quick_controls_notif">Quick controls notification</string>
-    <string name="settings_quick_controls_notif_desc">Show expanded independent notification with pill and equalizer shortcuts</string>
+    <string name="settings_quick_controls_notif">Custom playback notification</string>
+    <string name="settings_quick_controls_notif_desc">Replace the native system media card with Prism\'s custom notification (falls back to native if notification permission is missing)</string>
     <string name="settings_permission_granted">Notifications enabled</string>
     <string name="settings_permission_missing">Notification permission required</string>
     <string name="settings_manage_notifications">System settings</string>
@@ -161,8 +161,6 @@
     <!-- Notification Channels -->
     <string name="notification_channel_playback">Playback</string>
     <string name="notification_channel_playback_desc">System media playback controls</string>
-    <string name="notification_channel_quick_controls">Quick Controls</string>
-    <string name="notification_channel_quick_controls_desc">Independent expanded controls for Prism</string>
     <string name="notification_channel_overlay">Floating Pill</string>
     <string name="notification_channel_overlay_desc">Keeps the floating player active when opened from background</string>
 
@@ -199,9 +197,7 @@
     <string name="settings_section_media_controls">Notifications &amp; Media Controls</string>
     <string name="settings_section_floating">Floating Experience</string>
     <string name="settings_section_playback">Audio, Bluetooth &amp; Playback</string>
-    <string name="settings_quick_notif_behavior">Quick controls visibility</string>
-    <string name="settings_quick_notif_always">With active session</string>
-    <string name="settings_quick_notif_playing_only">Only while playing</string>
+    <string name="settings_media_native_only_hint">The controls below apply only to the native system notification (custom mode off).</string>
     <string name="settings_media_btn_slot_1">Extra notification button 1</string>
     <string name="settings_media_btn_slot_2">Extra notification button 2</string>
     <string name="settings_media_btn_hint">Android 13+ shows up to 5 controls: central Play/Pause, 2 navigation buttons, and up to 2 extra slots.</string>

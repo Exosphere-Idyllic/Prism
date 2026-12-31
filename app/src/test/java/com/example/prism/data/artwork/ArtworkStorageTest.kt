@@ -100,4 +100,30 @@ class ArtworkStorageTest {
         assertFalse(orphanOld.exists())
         assertFalse(staleTemp.exists())
     }
+
+    @Test
+    fun copyUriToInternalStorage_preservesSvgAndGifOriginals() = runTest {
+        val svgFile = File(app.cacheDir, "cover_${System.nanoTime()}.svg")
+        val gifFile = File(app.cacheDir, "cover_${System.nanoTime()}.gif")
+        try {
+            val svgContent = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"100\"><rect width=\"100\" height=\"100\"/></svg>"
+            svgFile.writeText(svgContent)
+            val savedSvgUri = ArtworkStorage.copyUriToInternalStorage(app, Uri.parse(svgFile.toURI().toString()))
+            assertNotNull(savedSvgUri)
+            val savedSvgFile = File(Uri.parse(savedSvgUri!!).path!!)
+            assertTrue(savedSvgFile.name.endsWith(".svg"))
+            assertEquals(svgContent, savedSvgFile.readText())
+
+            val gifBytes = "GIF89a\u0001\u0000\u0001\u0000\u0080\u0000\u0000".toByteArray(Charsets.ISO_8859_1)
+            gifFile.writeBytes(gifBytes)
+            val savedGifUri = ArtworkStorage.copyUriToInternalStorage(app, Uri.parse(gifFile.toURI().toString()))
+            assertNotNull(savedGifUri)
+            val savedGifFile = File(Uri.parse(savedGifUri!!).path!!)
+            assertTrue(savedGifFile.name.endsWith(".gif"))
+            assertTrue(savedGifFile.readBytes().contentEquals(gifBytes))
+        } finally {
+            svgFile.delete()
+            gifFile.delete()
+        }
+    }
 }

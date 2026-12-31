@@ -31,9 +31,10 @@ player/
 │   ├── EqualizerCommands.kt
 │   ├── EqualizerController.kt
 │   └── EqualizerControllerImpl.kt
-├── notification/               # Notificación multimedia Media3 + notificación de controles rápidos
+├── notification/               # Notificación única (ID 1001): Media3 nativa o personalizada
 │   ├── PrismMediaNotificationProvider.kt
-│   ├── IndependentNotificationManager.kt
+│   ├── CustomNotificationViewsBuilder.kt
+│   ├── NotificationConstants.kt
 │   └── NotificationActionReceiver.kt
 └── floating/                   # Experiencia flotante opcional (overlay Dynamic Island / ventana compacta)
     ├── FloatingExperienceController.kt
@@ -263,21 +264,29 @@ tiene nada que ver con transporte de reproducción (play/pause/seek).
 
 ## Notificaciones (`player/notification/`)
 
-Prism mantiene dos notificaciones separadas sin duplicar el estado de
-`MediaSession`:
+Prism mantiene **una sola notificación de reproducción** (`ID 1001`, canal
+`prism_playback_channel`) sin duplicar el estado de `MediaSession`:
 
-| Componente | Canal / ID | Descripción |
-|---|---|---|
-| `PrismMediaNotificationProvider` | `prism_playback_channel` / `1001` | Configura `DefaultMediaNotificationProvider.Builder` de Media3 y construye los `CommandButton` conscientes de slots para Android 13+ `MediaStyle`, Wear OS y Android Auto (`SLOT_BACK`, `SLOT_FORWARD` con búsqueda ±5/10/15/30 s o prev/next, y hasta 2 acciones en `SLOT_OVERFLOW`: Favorito, Shuffle, Repetir). |
-| `IndependentNotificationManager` | `prism_quick_controls_channel` / `1002` | Publica una notificación silenciosa y persistente (`DecoratedCustomViewStyle`) con layouts `notification_independent_collapsed.xml` y `notification_independent_expanded.xml`. Incluye portada (vía Coil 3 con `allowHardware(false)`), accesos a EQ, Favorito, Siguiente y botón para alternar la píldora/ventana compacta. |
-| `NotificationActionReceiver` | — | `BroadcastReceiver` (`KoinComponent`) que atiende `ACTION_TOGGLE_PILL`, `ACTION_TOGGLE_FAVORITE` y `ACTION_NEXT_SONG` usando `goAsync()` para trabajo en segundo plano. |
+| Componente | Rol |
+|---|---|
+| `PrismMediaNotificationProvider` | Implementa `MediaNotification.Provider` con un único `if`: si el ajuste `quickControlsNotificationEnabled` está apagado (por defecto) o falta el permiso `POST_NOTIFICATIONS` en Android 13+, delega en `DefaultMediaNotificationProvider.Builder` (tarjeta nativa `MediaStyle` con barra de progreso y slots de botones). Si está activo y con permiso, construye la notificación personalizada (`DecoratedCustomViewStyle`, `VISIBILITY_PUBLIC`, `deleteIntent` vía `actionFactory.createNotificationDismissalIntent`, portada asíncrona vía `mediaSession.bitmapLoader`). También borra el canal heredado `prism_quick_controls_channel` (`1002`). |
+| `CustomNotificationViewsBuilder` | Construye los `RemoteViews` de la notificación personalizada: **colapsada** (carátula, título, artista e iconos Anterior, Play/Pausa, Siguiente con `contentDescription`) y **expandida** (además Favorito, EQ vía `PendingIntent.getActivity` y Píldora/Ventana). Los botones de transporte usan `actionFactory.createMediaActionPendingIntent(...)`. |
+| `NotificationConstants` | Centraliza `EXTRA_NAV_TARGET`, `NAV_TARGET_EQUALIZER` y las constantes heredadas usadas para limpiar el antiguo canal `1002`. |
+| `NotificationActionReceiver` | `BroadcastReceiver` (`KoinComponent`) que atiende `ACTION_TOGGLE_PILL` y `ACTION_TOGGLE_FAVORITE` usando `goAsync()` para trabajo en segundo plano. |
 
-La visibilidad de la notificación independiente se evalúa mediante la función
-pura `IndependentNotificationManager.shouldShowNotification(song, isPlaying, settings)`,
-respetando `QuickNotificationBehavior` (`ALWAYS_WITH_SESSION` o
-`ONLY_WHILE_PLAYING`). En Android 13+ verifica el permiso `POST_NOTIFICATIONS`
-antes de publicar y expone `refreshIfPermitted()` para reevaluar justo tras
-conceder el permiso.
+`PlaybackService` invoca `triggerNotificationUpdate()` (Media3 1.9+) cada vez
+que cambian favoritos, el modo de notificación, `floatingMode` o la visibilidad
+de la píldora, garantizando el repintado inmediato de la notificación aunque el
+evento no venga del `Player`.
+
+> **Nota de compatibilidad (Media3 1.9.4):** `MediaNotificationManager.updateNotificationInternal`
+> inyecta `android.mediaSession` en `Notification.extras` independientemente del
+> proveedor. Validado en dispositivo físico (**Infinix X669D**, Android 12 / API 31, XOS)
+> y emulador (**Medium_Phone**, Android 17 / API 37, SystemUI stock): sin
+> `MediaStyle`, ambos muestran la notificación personalizada en la cortina (y
+> en pantalla de bloqueo con PIN gracias a `VISIBILITY_PUBLIC`), sin tarjeta
+> multimedia nativa ni en Ajustes rápidos, manteniendo vivos los controles de
+> auriculares/Bluetooth y el fallback automático a nativa sin `POST_NOTIFICATIONS`.
 
 ---
 
@@ -302,7 +311,12 @@ Permite controlar la reproducción desde cualquier app compartiendo el mismo
   Si se inicia con la app en segundo plano, se promueve a servicio en primer
   plano (`FOREGROUND_SERVICE_TYPE_SPECIAL_USE` en Android 14+) con una
   notificación silenciosa de prioridad mínima. Renderiza `DynamicIslandOverlay`
-  con soporte de arrastre acotado a los límites de la pantalla.
+  con soporte de arrastre acotado a los límites de la pantalla, respeto a
+  insets de barra de estado/cutout (sin `fitInsetsTypes` para evitar doble
+  descuento), redimensionado dinámico mediante `OnGlobalLayoutListener`
+  manteniendo `WRAP_CONTENT`, slider compacto (`CompactProgressSlider`) y
+  reinicio del temporizador de auto-colapso al arrastrar la píldora o el
+  slider.
 - **`OverlayPermissionHelper`**: utilidades para comprobar
   `Settings.canDrawOverlays(context)` y abrir los ajustes del sistema
   (`ACTION_MANAGE_OVERLAY_PERMISSION`).
@@ -312,9 +326,19 @@ Permite controlar la reproducción desde cualquier app compartiendo el mismo
 `ui/lockscreen/LockScreenSessionActivity` ofrece una pantalla Compose opcional
 sobre el keyguard que **no duplica la `MediaSession`** ni sustituye la
 notificación de Media3 (`1001`). Reutiliza directamente las instancias
-singleton de `PlaybackManager` y `PlaylistRepository` vía Koin (mismo patrón
-que `BubbleActivity`), respetando la preferencia
-`SettingsState.lockScreenSessionEnabled`.
+singleton de `PlaybackManager`, `PlaylistRepository`, `SettingsPreferences` y
+`DispatcherProvider` vía Koin (mismo patrón que `BubbleActivity`), respetando
+la preferencia `SettingsState.lockScreenSessionEnabled`:
+
+- Usa `setShowWhenLocked(true)` / `setTurnScreenOn(true)` en API 27+ (con
+  fallback a `FLAG_SHOW_WHEN_LOCKED` / `FLAG_TURN_SCREEN_ON` en API 24–26) y
+  omite intencionalmente `FLAG_KEEP_SCREEN_ON` para respetar el timeout de
+  pantalla.
+- Al pulsar **“Abrir app”** o **“EQ”** con el dispositivo bloqueado solicita
+  desbloqueo con `KeyguardManager.requestDismissKeyguard(...)` en API 26+
+  (fallback directo en API 24–25) y navega solo si el desbloqueo tiene éxito.
+- Se cierra con `finish()` cuando `song == null` o se desactiva
+  `lockScreenSessionEnabled`.
 
 ---
 

@@ -121,8 +121,8 @@
     <string name="settings_accent_color">Color de acento</string>
 
     <string name="settings_section_notifications">Notificaciones y flotante</string>
-    <string name="settings_quick_controls_notif">Notificación de controles rápidos</string>
-    <string name="settings_quick_controls_notif_desc">Muestra la notificación independiente con accesos a píldora y ecualizador</string>
+    <string name="settings_quick_controls_notif">Notificación personalizada</string>
+    <string name="settings_quick_controls_notif_desc">Reemplaza la tarjeta nativa del sistema por la notificación de Prism (vuelve a la nativa si falta el permiso de notificaciones)</string>
     <string name="settings_permission_granted">Notificaciones activadas</string>
     <string name="settings_permission_missing">Falta permiso de notificaciones</string>
     <string name="settings_manage_notifications">Ajustes del sistema</string>
@@ -140,8 +140,6 @@
     <!-- Canales de notificación -->
     <string name="notification_channel_playback">Reproducción</string>
     <string name="notification_channel_playback_desc">Controles multimedia del sistema</string>
-    <string name="notification_channel_quick_controls">Controles rápidos</string>
-    <string name="notification_channel_quick_controls_desc">Controles expandidos independientes para Prism</string>
     <string name="notification_channel_overlay">Píldora flotante</string>
     <string name="notification_channel_overlay_desc">Mantiene activo el reproductor flotante al abrirse desde segundo plano</string>
 
@@ -178,9 +176,7 @@
     <string name="settings_section_media_controls">Notificaciones y controles multimedia</string>
     <string name="settings_section_floating">Experiencia flotante</string>
     <string name="settings_section_playback">Audio, Bluetooth y reproducción</string>
-    <string name="settings_quick_notif_behavior">Visibilidad de controles rápidos</string>
-    <string name="settings_quick_notif_always">Con sesión activa</string>
-    <string name="settings_quick_notif_playing_only">Solo al reproducir</string>
+    <string name="settings_media_native_only_hint">Las opciones siguientes solo aplican al modo nativo del sistema (notificación personalizada desactivada).</string>
     <string name="settings_media_btn_slot_1">Botón extra de notificación 1</string>
     <string name="settings_media_btn_slot_2">Botón extra de notificación 2</string>
     <string name="settings_media_btn_hint">Android 13+ muestra hasta 5 controles: Play/Pause central, 2 de navegación y hasta 2 botones extra.</string>

@@ -2,9 +2,13 @@ package com.example.prism.ui.player
 
 import androidx.media3.common.Player
 import com.example.prism.data.entity.Song
+import com.example.prism.player.ABLoopState
 import com.example.prism.player.PlaybackManager
 import com.example.prism.player.PlaybackQueueSource
 import com.example.prism.player.ProgressState
+import com.example.prism.player.SleepTimerState
+import com.example.prism.player.SystemVolumeController
+import com.example.prism.player.VolumeState
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
@@ -19,6 +23,10 @@ class PlaybackViewModelTest {
     private val progressFlow = MutableStateFlow(ProgressState())
     private val shuffleFlow = MutableStateFlow(false)
     private val repeatFlow = MutableStateFlow(Player.REPEAT_MODE_OFF)
+    private val speedFlow = MutableStateFlow(1.0f)
+    private val abLoopFlow = MutableStateFlow<ABLoopState>(ABLoopState.Off)
+    private val sleepTimerFlow = MutableStateFlow<SleepTimerState>(SleepTimerState.Off)
+    private val volumeFlow = MutableStateFlow(VolumeState(current = 8, max = 15))
 
     private val playbackManager: PlaybackManager = mockk(relaxed = true) {
         every { currentSong } returns currentSongFlow
@@ -26,9 +34,15 @@ class PlaybackViewModelTest {
         every { progressState } returns progressFlow
         every { shuffleModeState } returns shuffleFlow
         every { repeatModeState } returns repeatFlow
+        every { playbackSpeedState } returns speedFlow
+        every { abLoopState } returns abLoopFlow
+        every { sleepTimerState } returns sleepTimerFlow
+    }
+    private val volumeController: SystemVolumeController = mockk(relaxed = true) {
+        every { volumeState } returns volumeFlow
     }
 
-    private val viewModel = PlaybackViewModel(playbackManager)
+    private val viewModel = PlaybackViewModel(playbackManager, volumeController)
 
     private fun createSong(id: String): Song {
         return Song(
@@ -110,5 +124,28 @@ class PlaybackViewModelTest {
         assertEquals(ProgressState(12000L, 180000L), viewModel.progressState.value)
         assertEquals(true, viewModel.shuffleModeState.value)
         assertEquals(Player.REPEAT_MODE_ALL, viewModel.repeatModeState.value)
+    }
+
+    @Test
+    fun extendedControls_delegateToManagerAndVolumeController() {
+        viewModel.setPlaybackSpeed(1.5f)
+        viewModel.setLoopPointA(10_000L)
+        viewModel.setLoopPointB(20_000L)
+        viewModel.clearABLoop()
+        viewModel.startSleepTimer(15)
+        viewModel.startSleepTimerEndOfTrack()
+        viewModel.cancelSleepTimer()
+        viewModel.setVolumeFraction(0.5f)
+        viewModel.toggleMute()
+
+        verify(exactly = 1) { playbackManager.setPlaybackSpeed(1.5f) }
+        verify(exactly = 1) { playbackManager.setLoopPointA(10_000L) }
+        verify(exactly = 1) { playbackManager.setLoopPointB(20_000L) }
+        verify(exactly = 1) { playbackManager.clearABLoop() }
+        verify(exactly = 1) { playbackManager.startSleepTimer(15 * 60_000L) }
+        verify(exactly = 1) { playbackManager.startSleepTimerEndOfTrack() }
+        verify(exactly = 1) { playbackManager.cancelSleepTimer() }
+        verify(exactly = 1) { volumeController.setVolumeFraction(0.5f) }
+        verify(exactly = 1) { volumeController.toggleMute() }
     }
 }

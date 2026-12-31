@@ -60,7 +60,6 @@ import com.example.prism.R
 import com.example.prism.data.preferences.AccentPreset
 import com.example.prism.data.preferences.FloatingExperienceMode
 import com.example.prism.data.preferences.MediaNotificationAction
-import com.example.prism.data.preferences.QuickNotificationBehavior
 import com.example.prism.data.preferences.SettingsState
 import com.example.prism.data.preferences.ThemeMode
 import com.example.prism.player.floating.OverlayPermissionHelper
@@ -97,7 +96,6 @@ fun SettingsScreen(
         onDynamicColorChanged = viewModel::setDynamicColorEnabled,
         onAccentPresetSelected = viewModel::setAccentPreset,
         onQuickControlsNotifChanged = viewModel::setQuickControlsNotificationEnabled,
-        onQuickNotificationBehaviorSelected = viewModel::setQuickNotificationBehavior,
         onMediaPrimaryExtraSelected = viewModel::setMediaNotifPrimaryExtra,
         onMediaSecondaryExtraSelected = viewModel::setMediaNotifSecondaryExtra,
         onMediaUseSeekButtonsChanged = viewModel::setMediaNotifUseSeekButtons,
@@ -147,7 +145,6 @@ fun SettingsContent(
     onDynamicColorChanged: (Boolean) -> Unit,
     onAccentPresetSelected: (AccentPreset) -> Unit,
     onQuickControlsNotifChanged: (Boolean) -> Unit,
-    onQuickNotificationBehaviorSelected: (QuickNotificationBehavior) -> Unit,
     onMediaPrimaryExtraSelected: (MediaNotificationAction) -> Unit,
     onMediaSecondaryExtraSelected: (MediaNotificationAction) -> Unit,
     onMediaUseSeekButtonsChanged: (Boolean) -> Unit,
@@ -302,6 +299,22 @@ fun SettingsContent(
 
                         SettingsDivider()
 
+                        SettingsSwitchRow(
+                            title = stringResource(R.string.settings_quick_controls_notif),
+                            subtitle = stringResource(R.string.settings_quick_controls_notif_desc),
+                            checked = settings.quickControlsNotificationEnabled,
+                            onCheckedChange = onQuickControlsNotifChanged,
+                        )
+
+                        SettingsDivider()
+
+                        Text(
+                            text = stringResource(R.string.settings_media_native_only_hint),
+                            color = colors.textSecondary,
+                            fontSize = 11.sp,
+                        )
+
+                        Spacer(modifier = Modifier.height(10.dp))
                         SettingsLabel(stringResource(R.string.settings_media_btn_slot_1))
                         Spacer(modifier = Modifier.height(6.dp))
                         MediaActionChipRow(
@@ -332,39 +345,6 @@ fun SettingsContent(
                             checked = settings.mediaNotifUseSeekButtons,
                             onCheckedChange = onMediaUseSeekButtonsChanged,
                         )
-
-                        SettingsDivider()
-
-                        SettingsSwitchRow(
-                            title = stringResource(R.string.settings_quick_controls_notif),
-                            subtitle = stringResource(R.string.settings_quick_controls_notif_desc),
-                            checked = settings.quickControlsNotificationEnabled,
-                            onCheckedChange = onQuickControlsNotifChanged,
-                        )
-
-                        if (settings.quickControlsNotificationEnabled) {
-                            Spacer(modifier = Modifier.height(10.dp))
-                            SettingsLabel(stringResource(R.string.settings_quick_notif_behavior))
-                            Spacer(modifier = Modifier.height(6.dp))
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                QuickNotificationBehavior.entries.forEach { behavior ->
-                                    val label = when (behavior) {
-                                        QuickNotificationBehavior.ALWAYS_WITH_SESSION ->
-                                            stringResource(R.string.settings_quick_notif_always)
-                                        QuickNotificationBehavior.ONLY_WHILE_PLAYING ->
-                                            stringResource(R.string.settings_quick_notif_playing_only)
-                                    }
-                                    SettingsFilterChip(
-                                        selected = settings.quickNotificationBehavior == behavior,
-                                        label = label,
-                                        onClick = { onQuickNotificationBehaviorSelected(behavior) },
-                                    )
-                                }
-                            }
-                        }
                     }
                 }
 
@@ -681,7 +661,6 @@ private fun SettingsContentPreview() {
             onDynamicColorChanged = {},
             onAccentPresetSelected = {},
             onQuickControlsNotifChanged = {},
-            onQuickNotificationBehaviorSelected = {},
             onMediaPrimaryExtraSelected = {},
             onMediaSecondaryExtraSelected = {},
             onMediaUseSeekButtonsChanged = {},

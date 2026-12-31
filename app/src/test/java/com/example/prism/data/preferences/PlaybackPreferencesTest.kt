@@ -63,4 +63,36 @@ class PlaybackPreferencesTest {
             cancelAndIgnoreRemainingEvents()
         }
     }
+
+    @Test
+    fun setPlaybackSpeed_persistsAndClamps() = runTest {
+        assertEquals(1.0f, preferences.getPlaybackSpeed(), 0.001f)
+
+        preferences.setPlaybackSpeed(1.25f)
+        assertEquals(1.25f, preferences.getPlaybackSpeed(), 0.001f)
+
+        preferences.setPlaybackSpeed(4.0f)
+        assertEquals(2.0f, preferences.getPlaybackSpeed(), 0.001f)
+
+        preferences.setPlaybackSpeed(0.1f)
+        assertEquals(0.5f, preferences.getPlaybackSpeed(), 0.001f)
+    }
+
+    @Test
+    fun lastPlaybackSnapshot_persistsAndUpdatesPosition() = runTest {
+        val snapshot = LastPlaybackSnapshot(
+            songId = "song_42",
+            positionMs = 12_345L,
+            queueType = LastPlaybackSnapshot.QUEUE_TYPE_PLAYLIST,
+            queueArg = "7",
+        )
+        preferences.saveLastPlaybackSnapshot(snapshot)
+        assertEquals(snapshot, preferences.getLastPlaybackSnapshot())
+
+        preferences.updateLastPlaybackPosition(55_000L)
+        assertEquals(
+            snapshot.copy(positionMs = 55_000L),
+            preferences.getLastPlaybackSnapshot(),
+        )
+    }
 }

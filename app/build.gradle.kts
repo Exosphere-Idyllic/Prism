@@ -74,6 +74,7 @@ dependencies {
   implementation(libs.androidx.core.ktx)
   implementation(libs.androidx.core.splashscreen)
   implementation(libs.androidx.lifecycle.runtime.ktx)
+  implementation(libs.androidx.lifecycle.service)
   implementation(libs.androidx.lifecycle.process)
   implementation(libs.androidx.activity.compose)
   implementation(libs.androidx.palette)
@@ -115,6 +116,8 @@ dependencies {
   // Coil 3
   implementation(libs.coil.compose)
   implementation(libs.coil.network.okhttp)
+  implementation(libs.coil.svg)
+  implementation(libs.coil.gif)
 
   // Landscapist (Coil 3 integration + plugins)
   implementation(libs.landscapist.coil3)

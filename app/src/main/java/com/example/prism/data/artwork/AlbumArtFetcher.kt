@@ -3,6 +3,7 @@ package com.example.prism.data.artwork
 import android.content.ContentUris
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
@@ -11,6 +12,7 @@ import android.provider.MediaStore
 import android.util.Size
 import androidx.core.net.toUri
 import coil3.ImageLoader
+import coil3.Uri as CoilUri
 import coil3.asImage
 import coil3.decode.DataSource
 import coil3.decode.ImageSource
@@ -20,8 +22,9 @@ import coil3.fetch.Fetcher
 import coil3.fetch.ImageFetchResult
 import coil3.fetch.SourceFetchResult
 import coil3.request.Options
-import coil3.size.pxOrElse
+import coil3.toAndroidUri
 import com.example.prism.BuildConfig
+import com.example.prism.domain.repository.LibraryRepository
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.Collections
@@ -49,10 +52,16 @@ class AlbumArtFetcher(
     private val options: Options? = null,
     private val diskCache: DiskCache? = null,
     private val representativeMediaUri: String? = null,
+    private val prismSongId: String? = null,
+    private val libraryRepositoryProvider: (() -> LibraryRepository)? = null,
 ) : Fetcher {
 
     companion object {
-        const val MASTER_ARTWORK_SIZE = 512
+        const val MASTER_ARTWORK_SIZE = 1024
+        internal const val MIN_ACCEPTABLE_MASTER_PX = 512
+        internal const val COMPRESS_QUALITY = 88
+        internal const val JPEG_FALLBACK_QUALITY = 90
+        internal const val REENCODE_THRESHOLD_BYTES = 220 * 1024
         private const val MAX_ARTWORK_BYTES = 20L * 1024 * 1024
 
         private data class NegativeEntry(val timestampMs: Long)
@@ -130,24 +139,128 @@ class AlbumArtFetcher(
 
         private val retrieverSemaphore = Semaphore(3)
         private val mediaStoreSemaphore = Semaphore(8)
+
+        private fun masterCompressFormat(): Pair<Bitmap.CompressFormat, String> {
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                Bitmap.CompressFormat.WEBP_LOSSY to ArtworkFormatDetector.MIME_WEBP
+            } else {
+                @Suppress("DEPRECATION")
+                Bitmap.CompressFormat.JPEG to "image/jpeg"
+            }
+        }
+
+        private fun masterCompressQuality(): Int {
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                COMPRESS_QUALITY
+            } else {
+                JPEG_FALLBACK_QUALITY
+            }
+        }
+
+        private fun calculateInSampleSize(width: Int, height: Int, maxDimension: Int): Int {
+            var inSampleSize = 1
+            val maxSide = maxOf(width, height)
+            if (maxSide > maxDimension) {
+                while ((maxSide / (inSampleSize * 2)) >= maxDimension) {
+                    inSampleSize *= 2
+                }
+            }
+            return inSampleSize
+        }
+
+        private fun scaleDownIfNeeded(bitmap: Bitmap, maxDimension: Int): Bitmap {
+            val maxSide = maxOf(bitmap.width, bitmap.height)
+            if (maxSide <= maxDimension) return bitmap
+            val scale = maxDimension.toFloat() / maxSide.toFloat()
+            val targetW = (bitmap.width * scale).toInt().coerceAtLeast(1)
+            val targetH = (bitmap.height * scale).toInt().coerceAtLeast(1)
+            return Bitmap.createScaledBitmap(bitmap, targetW, targetH, true)
+        }
+
+        /**
+         * Normalizes oversized or heavy static raster images to `<= 1024 px` WebP Q88 (JPEG Q90
+         * on API < 30). Vector (`SVG`) and animated (`GIF`, animated `WebP`) payloads are left
+         * untouched so Coil's decoders preserve crispness and animation.
+         */
+        internal fun normalizeRasterBytesIfNeeded(
+            bytes: ByteArray,
+            mimeType: String? = null,
+            maxDimension: Int = MASTER_ARTWORK_SIZE,
+            reencodeThresholdBytes: Int = REENCODE_THRESHOLD_BYTES,
+        ): Pair<ByteArray, String?> {
+            if (bytes.isEmpty()) return bytes to mimeType
+            if (ArtworkFormatDetector.shouldPreserveOriginal(bytes, mimeType)) {
+                val detectedMime = ArtworkFormatDetector.detectPreservedExtension(bytes, mimeType)?.second ?: mimeType
+                return bytes to detectedMime
+            }
+
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            try {
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            } catch (_: Throwable) {
+                return bytes to mimeType
+            }
+            val outW = bounds.outWidth
+            val outH = bounds.outHeight
+            if (outW <= 0 || outH <= 0) {
+                return bytes to mimeType
+            }
+
+            val maxSide = maxOf(outW, outH)
+            if (maxSide <= maxDimension && bytes.size <= reencodeThresholdBytes) {
+                return bytes to mimeType
+            }
+
+            var decoded: Bitmap? = null
+            var scaled: Bitmap? = null
+            return try {
+                val decodeOpts = BitmapFactory.Options().apply {
+                    inSampleSize = calculateInSampleSize(outW, outH, maxDimension)
+                }
+                decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
+                    ?: return bytes to mimeType
+                scaled = scaleDownIfNeeded(decoded, maxDimension)
+
+                val (format, outMime) = masterCompressFormat()
+                val baos = ByteArrayOutputStream()
+                val ok = scaled.compress(format, masterCompressQuality(), baos)
+                if (!ok) {
+                    bytes to mimeType
+                } else {
+                    val compressed = baos.toByteArray()
+                    // Keep compressed bytes whenever dimensions were downscaled or size actually shrank.
+                    if (maxSide > maxDimension || compressed.size < bytes.size) {
+                        compressed to outMime
+                    } else {
+                        bytes to mimeType
+                    }
+                }
+            } catch (_: Exception) {
+                bytes to mimeType
+            } finally {
+                if (scaled != null && scaled !== decoded) scaled.recycle()
+                decoded?.recycle()
+            }
+        }
     }
 
-    private fun resolveTargetSize(): Pair<Int, Int> {
-        val requestedSize = options?.size
-        val w = requestedSize?.width?.pxOrElse { MASTER_ARTWORK_SIZE }
-            ?.coerceIn(64, MASTER_ARTWORK_SIZE) ?: MASTER_ARTWORK_SIZE
-        val h = requestedSize?.height?.pxOrElse { MASTER_ARTWORK_SIZE }
-            ?.coerceIn(64, MASTER_ARTWORK_SIZE) ?: MASTER_ARTWORK_SIZE
-        return w to h
-    }
-
+    /**
+     * Canonical master disk cache key — intentionally independent of the requested display size
+     * so list/grid/hero/notification requests all reuse a single master file in DiskCache.
+     */
     private fun resolveDiskCacheKey(): String {
         options?.diskCacheKey?.takeIf { it.isNotEmpty() }?.let { return it }
-        val (targetW, targetH) = resolveTargetSize()
+        if (!prismSongId.isNullOrEmpty()) {
+            return "${SONG_CACHE_PREFIX}prism_$prismSongId"
+        }
         val mediaHash = mediaUri?.hashCode() ?: 0
         val artHash = artworkUri.hashCode()
         val customHash = customArtworkUri.hashCode()
-        return "art_${albumId}_${mediaHash}_${artHash}_${customHash}_${dateModified}_${targetW}x${targetH}"
+        return if (!mediaUri.isNullOrEmpty()) {
+            "${SONG_CACHE_PREFIX}${albumId}_${mediaHash}_${artHash}_${customHash}_${dateModified}"
+        } else {
+            "${ALBUM_CACHE_PREFIX}${albumId}_${artHash}_${customHash}"
+        }
     }
 
     override suspend fun fetch(): FetchResult? = withContext(Dispatchers.IO) {
@@ -156,7 +269,42 @@ class AlbumArtFetcher(
             ArtworkProbe.maybeReport()
         }
 
-        val negativeKey = negativeCacheKey(albumId, artworkUri, customArtworkUri, mediaUri, dateModified)
+        // Resolve internal `prism-art://song/<id>` URIs inside the process (Media3 notifications).
+        var effectiveAlbumId = albumId
+        var effectiveArtworkUri = artworkUri
+        var effectiveCustomUri = customArtworkUri
+        var effectiveMediaUri = mediaUri
+        var effectiveDateModified = dateModified
+
+        if (!prismSongId.isNullOrEmpty()) {
+            val resolvedSong = try {
+                libraryRepositoryProvider?.invoke()?.getSongById(prismSongId)
+            } catch (_: Exception) {
+                null
+            }
+            if (resolvedSong != null) {
+                effectiveAlbumId = resolvedSong.albumId
+                effectiveArtworkUri = resolvedSong.artworkUri
+                effectiveCustomUri = resolvedSong.customArtworkUri
+                effectiveMediaUri = resolvedSong.mediaUri
+                effectiveDateModified = resolvedSong.dateModified
+            } else {
+                prismSongId.toLongOrNull()?.let { id ->
+                    effectiveMediaUri = ContentUris.withAppendedId(
+                        MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                        id,
+                    ).toString()
+                }
+            }
+        }
+
+        val negativeKey = negativeCacheKey(
+            albumId = effectiveAlbumId,
+            artworkUri = effectiveArtworkUri,
+            customArtworkUri = effectiveCustomUri,
+            mediaUri = effectiveMediaUri,
+            dateModified = effectiveDateModified,
+        )
 
         if (hasRecentNegative(negativeKey)) {
             if (BuildConfig.DEBUG) ArtworkProbe.onNegativeHit()
@@ -177,10 +325,20 @@ class AlbumArtFetcher(
         val signal = CancellationSignal()
         coroutineContext[Job]?.invokeOnCompletion { signal.cancel() }
 
-        val result = if (!mediaUri.isNullOrEmpty()) {
-            fetchSongArtwork(signal)
+        val result = if (!effectiveMediaUri.isNullOrEmpty()) {
+            fetchSongArtwork(
+                customUri = effectiveCustomUri,
+                mediaUriStr = effectiveMediaUri!!,
+                artworkUriStr = effectiveArtworkUri,
+                signal = signal,
+            )
         } else {
-            fetchAlbumArtwork(signal)
+            fetchAlbumArtwork(
+                albumId = effectiveAlbumId,
+                customUri = effectiveCustomUri,
+                artworkUriStr = effectiveArtworkUri,
+                signal = signal,
+            )
         }
 
         if (result == null && coroutineContext.isActive && !signal.isCanceled) {
@@ -191,40 +349,63 @@ class AlbumArtFetcher(
         result
     }
 
-    private suspend fun fetchSongArtwork(signal: CancellationSignal): FetchResult? {
-        if (customArtworkUri.isNotEmpty()) {
-            fetchFromCustomUri(customArtworkUri)?.let { return it }
+    private suspend fun fetchSongArtwork(
+        customUri: String,
+        mediaUriStr: String,
+        artworkUriStr: String,
+        signal: CancellationSignal,
+    ): FetchResult? {
+        if (customUri.isNotEmpty()) {
+            fetchFromCustomUri(customUri)?.let { return it }
         }
 
-        if ((Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) && !mediaUri.isNullOrEmpty()) {
-            fetchSystemThumbnailResult(mediaUri.toUri(), signal)?.let { return it }
-        }
-
-        if (!mediaUri.isNullOrEmpty()) {
-            extractEmbeddedArtwork(mediaUri)?.let {
-                if (BuildConfig.DEBUG) ArtworkProbe.onEmbedded()
-                return it
+        var smallSystemThumb: Bitmap? = null
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val loaded = loadSystemMasterThumbnail(mediaUriStr.toUri(), signal)
+            if (loaded != null) {
+                if (maxOf(loaded.width, loaded.height) >= MIN_ACCEPTABLE_MASTER_PX) {
+                    if (BuildConfig.DEBUG) ArtworkProbe.onSystemThumb()
+                    return encodeAndCacheMasterBitmap(loaded)
+                }
+                // OEM/MediaStore returned a small thumbnail; try embedded artwork for crisper master.
+                smallSystemThumb = loaded
             }
         }
 
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q && artworkUri.isNotEmpty()) {
-            fetchFromCustomUri(artworkUri)?.let { return it }
+        extractEmbeddedArtwork(mediaUriStr)?.let {
+            smallSystemThumb?.recycle()
+            if (BuildConfig.DEBUG) ArtworkProbe.onEmbedded()
+            return it
+        }
+
+        if (smallSystemThumb != null) {
+            if (BuildConfig.DEBUG) ArtworkProbe.onSystemThumb()
+            return encodeAndCacheMasterBitmap(smallSystemThumb)
+        }
+
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q && artworkUriStr.isNotEmpty()) {
+            fetchFromCustomUri(artworkUriStr)?.let { return it }
         }
 
         return null
     }
 
-    private suspend fun fetchAlbumArtwork(signal: CancellationSignal): FetchResult? {
-        if (customArtworkUri.isNotEmpty()) {
-            fetchFromCustomUri(customArtworkUri)?.let { return it }
+    private suspend fun fetchAlbumArtwork(
+        albumId: Long,
+        customUri: String,
+        artworkUriStr: String,
+        signal: CancellationSignal,
+    ): FetchResult? {
+        if (customUri.isNotEmpty()) {
+            fetchFromCustomUri(customUri)?.let { return it }
         }
 
         if (albumId > 0) {
             fetchAlbumSongArtwork(albumId, signal)?.let { return it }
         }
 
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q && artworkUri.isNotEmpty()) {
-            fetchFromCustomUri(artworkUri)?.let { return it }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q && artworkUriStr.isNotEmpty()) {
+            fetchFromCustomUri(artworkUriStr)?.let { return it }
         }
 
         return null
@@ -237,13 +418,30 @@ class AlbumArtFetcher(
             querySongUriForAlbum(albumId) ?: return null
         }
 
+        var smallSystemThumb: Bitmap? = null
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            fetchSystemThumbnailResult(songUri, signal)?.let { return it }
+            val loaded = loadSystemMasterThumbnail(songUri, signal)
+            if (loaded != null) {
+                if (maxOf(loaded.width, loaded.height) >= MIN_ACCEPTABLE_MASTER_PX) {
+                    if (BuildConfig.DEBUG) ArtworkProbe.onSystemThumb()
+                    return encodeAndCacheMasterBitmap(loaded)
+                }
+                smallSystemThumb = loaded
+            }
         }
 
-        return extractEmbeddedArtwork(songUri.toString())?.also {
+        extractEmbeddedArtwork(songUri.toString())?.let {
+            smallSystemThumb?.recycle()
             if (BuildConfig.DEBUG) ArtworkProbe.onEmbedded()
+            return it
         }
+
+        if (smallSystemThumb != null) {
+            if (BuildConfig.DEBUG) ArtworkProbe.onSystemThumb()
+            return encodeAndCacheMasterBitmap(smallSystemThumb)
+        }
+
+        return null
     }
 
     private suspend fun querySongUriForAlbum(albumId: Long): Uri? {
@@ -274,47 +472,50 @@ class AlbumArtFetcher(
 
     // ── Shared strategies ────────────────────────────────────────────────────
 
-    private suspend fun fetchSystemThumbnailResult(uri: Uri, signal: CancellationSignal): FetchResult? {
+    private suspend fun loadSystemMasterThumbnail(uri: Uri, signal: CancellationSignal): Bitmap? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
-
-        val (targetWidth, targetHeight) = resolveTargetSize()
-
-        val rawBitmap = mediaStoreSemaphore.withPermit {
+        return mediaStoreSemaphore.withPermit {
             try {
-                context.contentResolver.loadThumbnail(uri, Size(targetWidth, targetHeight), signal)
+                // Always request master resolution so DiskCache never stores a tiny pixelated thumbnail.
+                context.contentResolver.loadThumbnail(
+                    uri,
+                    Size(MASTER_ARTWORK_SIZE, MASTER_ARTWORK_SIZE),
+                    signal,
+                )
             } catch (e: Exception) {
                 Timber.tag("AlbumArtFetcher").w(e, "loadThumbnail failed for %s", uri)
                 null
             }
-        } ?: return null
+        }
+    }
 
-        if (BuildConfig.DEBUG) ArtworkProbe.onSystemThumb()
-
+    private fun encodeAndCacheMasterBitmap(rawBitmap: Bitmap): FetchResult {
         val cache = diskCache
         val diskKey = resolveDiskCacheKey()
         val canWrite = options?.diskCachePolicy?.writeEnabled != false
         if (cache != null && canWrite && diskKey.isNotEmpty()) {
-            val (format, mimeType) = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                Bitmap.CompressFormat.WEBP_LOSSY to "image/webp"
-            } else {
-                @Suppress("DEPRECATION")
-                Bitmap.CompressFormat.JPEG to "image/jpeg"
-            }
-            val baos = ByteArrayOutputStream()
-            rawBitmap.compress(format, 80, baos)
-
-            writeBytesToDiskCache(cache, diskKey, baos.toByteArray())?.let { snapshot ->
-                rawBitmap.recycle()
-                return SourceFetchResult(
-                    source = ImageSource(
-                        file = snapshot.data,
-                        fileSystem = cache.fileSystem,
-                        diskCacheKey = diskKey,
-                        closeable = snapshot,
-                    ),
-                    mimeType = mimeType,
-                    dataSource = DataSource.DISK,
-                )
+            val scaled = scaleDownIfNeeded(rawBitmap, MASTER_ARTWORK_SIZE)
+            try {
+                val (format, mimeType) = masterCompressFormat()
+                val baos = ByteArrayOutputStream()
+                if (scaled.compress(format, masterCompressQuality(), baos)) {
+                    writeBytesToDiskCache(cache, diskKey, baos.toByteArray())?.let { snapshot ->
+                        if (scaled !== rawBitmap) scaled.recycle()
+                        rawBitmap.recycle()
+                        return SourceFetchResult(
+                            source = ImageSource(
+                                file = snapshot.data,
+                                fileSystem = cache.fileSystem,
+                                diskCacheKey = diskKey,
+                                closeable = snapshot,
+                            ),
+                            mimeType = mimeType,
+                            dataSource = DataSource.DISK,
+                        )
+                    }
+                }
+            } finally {
+                if (scaled !== rawBitmap && !scaled.isRecycled) scaled.recycle()
             }
         }
 
@@ -334,17 +535,30 @@ class AlbumArtFetcher(
                 scheme == "file" || scheme.isNullOrEmpty() -> {
                     val file = File(parsedUri.path ?: uri)
                     if (!file.exists() || file.length() > MAX_ARTWORK_BYTES) null
-                    else cacheAndReturnBytes(file.readBytes(), DataSource.DISK)
-                        ?.also { if (BuildConfig.DEBUG) ArtworkProbe.onCustomUri() }
+                    else {
+                        val rawBytes = file.readBytes()
+                        val inferredMime = when (file.extension.lowercase()) {
+                            "svg" -> ArtworkFormatDetector.MIME_SVG
+                            "gif" -> ArtworkFormatDetector.MIME_GIF
+                            "webp" -> ArtworkFormatDetector.MIME_WEBP
+                            else -> null
+                        }
+                        val (normalized, mime) = normalizeRasterBytesIfNeeded(rawBytes, inferredMime)
+                        cacheAndReturnBytes(normalized, DataSource.DISK, mime)
+                            ?.also { if (BuildConfig.DEBUG) ArtworkProbe.onCustomUri() }
+                    }
                 }
                 else -> {
                     context.contentResolver.openInputStream(parsedUri)?.use { stream ->
                         val bytes = readStreamBounded(stream, MAX_ARTWORK_BYTES) ?: return@use null
-                        cacheAndReturnBytes(bytes, DataSource.DISK)
+                        val mimeHint = try { context.contentResolver.getType(parsedUri) } catch (_: Exception) { null }
+                        val (normalized, mime) = normalizeRasterBytesIfNeeded(bytes, mimeHint)
+                        cacheAndReturnBytes(normalized, DataSource.DISK, mime)
                     }?.also { if (BuildConfig.DEBUG) ArtworkProbe.onCustomUri() }
                 }
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Timber.tag("AlbumArtFetcher").w(e, "fetchFromCustomUri failed for %s", uri)
             null
         }
     }
@@ -359,9 +573,11 @@ class AlbumArtFetcher(
                 val mimeType = body.contentType()?.toString()
                 val bytes = readStreamBounded(body.byteStream(), MAX_ARTWORK_BYTES) ?: return null
                 if (BuildConfig.DEBUG) ArtworkProbe.onNetwork()
-                cacheAndReturnBytes(bytes, DataSource.NETWORK, mimeType)
+                val (normalized, outMime) = normalizeRasterBytesIfNeeded(bytes, mimeType)
+                cacheAndReturnBytes(normalized, DataSource.NETWORK, outMime)
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Timber.tag("AlbumArtFetcher").w(e, "fetchNetworkBitmap failed for %s", url)
             null
         }
     }
@@ -391,7 +607,8 @@ class AlbumArtFetcher(
                     retriever.setDataSource(context, parsedUri)
                 }
                 val picture = retriever.embeddedPicture ?: return@withPermit null
-                cacheAndReturnBytes(picture, DataSource.DISK)
+                val (normalized, mime) = normalizeRasterBytesIfNeeded(picture)
+                cacheAndReturnBytes(normalized, DataSource.DISK, mime)
             } catch (_: Exception) {
                 null
             } finally {
@@ -504,20 +721,56 @@ class AlbumArtFetcher(
         )
     }
 
-    class UriFactory : Fetcher.Factory<Uri> {
+    /**
+     * Handles internal `prism-art://` and MediaStore audio [CoilUri] requests.
+     *
+     * Typed to [CoilUri] because Coil 3's built-in `AndroidUriMapper` converts `android.net.Uri`
+     * to [CoilUri] before keyers and fetchers run.
+     */
+    class UriFactory(
+        private val libraryRepositoryProvider: (() -> LibraryRepository)? = null,
+    ) : Fetcher.Factory<CoilUri> {
         override fun create(
-            data: Uri,
+            data: CoilUri,
             options: Options,
             imageLoader: ImageLoader,
         ): Fetcher? {
-            val uriStr = data.toString()
+            val androidUri = data.toAndroidUri()
+            PrismArtworkUri.parseSongId(androidUri)?.let { songId ->
+                return AlbumArtFetcher(
+                    albumId = 0L,
+                    artworkUri = "",
+                    customArtworkUri = "",
+                    mediaUri = null,
+                    context = options.context,
+                    options = options,
+                    diskCache = imageLoader.diskCache,
+                    prismSongId = songId,
+                    libraryRepositoryProvider = libraryRepositoryProvider,
+                )
+            }
+            PrismArtworkUri.parseAlbumId(androidUri)?.let { albumId ->
+                return AlbumArtFetcher(
+                    albumId = albumId,
+                    artworkUri = "",
+                    customArtworkUri = "",
+                    mediaUri = null,
+                    context = options.context,
+                    options = options,
+                    diskCache = imageLoader.diskCache,
+                )
+            }
+
+            val uriStr = androidUri.toString()
             val isAudioAlbum = uriStr.contains("audio/albums") || uriStr.contains("audio/albumart")
             val isAudioMedia = uriStr.contains("audio/media") ||
-                (data.authority == MediaStore.AUTHORITY && data.path?.contains("audio") == true && data.path?.contains("albums") != true)
+                (androidUri.authority == MediaStore.AUTHORITY &&
+                    androidUri.path?.contains("audio") == true &&
+                    androidUri.path?.contains("albums") != true)
 
             return when {
                 isAudioAlbum -> {
-                    val albumId = try { ContentUris.parseId(data) } catch (_: Exception) { 0L }
+                    val albumId = try { ContentUris.parseId(androidUri) } catch (_: Exception) { 0L }
                     if (albumId > 0L) {
                         AlbumArtFetcher(
                             albumId = albumId,

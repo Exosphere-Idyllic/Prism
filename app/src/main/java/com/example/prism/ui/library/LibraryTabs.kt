@@ -66,7 +66,7 @@ fun AlbumGridItem(
                 customCoverUri = album.customCoverUri,
                 representativeMediaUri = album.representativeMediaUri,
                 contentDescription = null,
-                size = 256,
+                size = 512,
                 defaultCoverPainters = defaultCoverPainters,
                 modifier = Modifier.fillMaxSize()
             )

@@ -54,7 +54,7 @@ class MediaItemBuilderTest {
     }
 
     @Test
-    fun buildMediaItem_omitsContentArtworkUriToAvoidMainThreadPermissionCheck() {
+    fun buildMediaItem_usesPrismArtworkUriFallbackInsteadOfContentUri() {
         val song = Song(
             id = "42",
             title = "Bohemian Rhapsody",
@@ -62,14 +62,17 @@ class MediaItemBuilderTest {
             album = "A Night at the Opera",
             albumId = 7L,
             mediaUri = "content://media/external/audio/media/42",
-            artworkUri = "",
+            artworkUri = "content://media/external/audio/albumart/7",
             duration = 354000L,
             dateModified = 123456789L,
         )
 
         val mediaItem = song.toMediaItem()
 
-        assertEquals(null, mediaItem.mediaMetadata.artworkUri)
+        assertEquals(
+            com.example.prism.data.artwork.PrismArtworkUri.forSong("42").toString(),
+            mediaItem.mediaMetadata.artworkUri.toString(),
+        )
     }
 
     @Test

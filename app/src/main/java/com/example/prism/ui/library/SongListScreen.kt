@@ -34,6 +34,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -85,6 +86,7 @@ import com.example.prism.ui.components.SongListShimmer
 import com.example.prism.ui.components.rememberDefaultCoverPainters
 import com.example.prism.ui.components.rememberSongListItemLabels
 import com.example.prism.ui.player.PlaybackViewModel
+import com.example.prism.ui.player.components.SongDetailsSheet
 import com.example.prism.ui.playlist.AddToPlaylistDialog
 import com.example.prism.ui.playlist.CreatePlaylistDialog
 import com.example.prism.ui.theme.AppAccent
@@ -112,6 +114,7 @@ fun SongListScreen(
     onNavigateToAlbum: (Long, String, String, String) -> Unit,
     onNavigateToArtist: (String) -> Unit,
     onNavigateToPlaylist: (Long, String) -> Unit,
+    onNavigateToSettings: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -124,6 +127,7 @@ fun SongListScreen(
     var showCreateDialog by remember { mutableStateOf(false) }
     var songToAddToPlaylist by remember { mutableStateOf<Song?>(null) }
     var songToEditArtwork by remember { mutableStateOf<Song?>(null) }
+    var songForDetails by remember { mutableStateOf<Song?>(null) }
 
     // Clear the search query on tab switch without subscribing SongListScreen root to searchQuery.
     LaunchedEffect(selectedTab) {
@@ -180,6 +184,12 @@ fun SongListScreen(
     val onEditArtwork = remember {
         { song: Song -> songToEditArtwork = song }
     }
+    val onShowDetails = remember(playbackViewModel) {
+        { song: Song ->
+            songForDetails = song
+            playbackViewModel.loadSongDetails(song)
+        }
+    }
     val onSearchQueryChange = remember(libraryViewModel) {
         { query: String -> libraryViewModel.setSearchQuery(query) }
     }
@@ -205,7 +215,10 @@ fun SongListScreen(
             onRequestPermission = onRequestPermission,
             headerContent = {
                 val totalSongs by libraryViewModel.totalSongsCount.collectAsStateWithLifecycle()
-                LibraryHeader(totalSongs = totalSongs)
+                LibraryHeader(
+                    totalSongs = totalSongs,
+                    onSettingsClick = onNavigateToSettings,
+                )
             },
             searchBarContent = {
                 val searchQuery by libraryViewModel.searchQuery.collectAsStateWithLifecycle()
@@ -259,6 +272,7 @@ fun SongListScreen(
                             onFavoriteToggle = onFavoriteToggle,
                             onAddToPlaylist = onAddToPlaylist,
                             onEditArtwork = onEditArtwork,
+                            onShowDetails = onShowDetails,
                             listState = songsListState,
                         )
                     }
@@ -322,6 +336,18 @@ fun SongListScreen(
                 onDismiss = { songToEditArtwork = null }
             )
         }
+        songForDetails?.let {
+            val details by playbackViewModel.selectedSongDetails.collectAsStateWithLifecycle()
+            val isLoadingDetails by playbackViewModel.isLoadingDetails.collectAsStateWithLifecycle()
+            SongDetailsSheet(
+                details = details,
+                isLoading = isLoadingDetails,
+                onDismiss = {
+                    songForDetails = null
+                    playbackViewModel.clearSongDetails()
+                },
+            )
+        }
     }
 }
 
@@ -377,7 +403,9 @@ fun SongListScaffold(
 fun LibraryHeader(
     totalSongs: Int,
     modifier: Modifier = Modifier,
+    onSettingsClick: (() -> Unit)? = null,
 ) {
+    val colors = PrismTheme.colors
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -388,17 +416,26 @@ fun LibraryHeader(
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = stringResource(R.string.app_name),
-                color = AppTextPrimary,
+                color = colors.textPrimary,
                 fontSize = 28.sp,
                 fontWeight = FontWeight.ExtraBold,
             )
             if (totalSongs > 0) {
                 Text(
                     text = pluralStringResource(R.plurals.songs_count, totalSongs, totalSongs),
-                    color = AppTextSecondary,
+                    color = colors.textSecondary,
                     fontSize = 12.sp,
                 )
             }
+        }
+        if (onSettingsClick != null) {
+            com.example.prism.ui.components.PrismCircleIconButton(
+                icon = Icons.Default.Settings,
+                contentDescription = stringResource(R.string.cd_settings),
+                onClick = onSettingsClick,
+                containerColor = colors.surface2,
+                iconTint = colors.textPrimary,
+            )
         }
     }
 }
@@ -457,6 +494,7 @@ private fun SongsTabContent(
     onFavoriteToggle: (Song) -> Unit,
     onAddToPlaylist: (Song) -> Unit,
     onEditArtwork: (Song) -> Unit,
+    onShowDetails: (Song) -> Unit,
     listState: LazyListState,
     modifier: Modifier = Modifier,
 ) {
@@ -491,6 +529,7 @@ private fun SongsTabContent(
             onFavoriteToggle = onFavoriteToggle,
             onAddToPlaylist = onAddToPlaylist,
             onEditArtwork = onEditArtwork,
+            onShowDetails = onShowDetails,
             listState = listState,
             modifier = modifier,
         )

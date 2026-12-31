@@ -13,10 +13,28 @@ Para una descripción funcional completa del proyecto, ver
   indexada desde `MediaStore` con escaneo incremental en segundo plano.
 - ▶️ Reproducción persistente en un `MediaSessionService`, con controles en
   notificación y pantalla de bloqueo.
+- 🔔 Notificación única de reproducción (`ID 1001`): alterna entre tarjeta
+  nativa Media3 (`MediaStyle`) con slots configurables y notificación
+  personalizada con controles rápidos (`DecoratedCustomViewStyle`: portada,
+  transporte, favorito, acceso a EQ y modo flotante), con fallback automático
+  a nativa si falta `POST_NOTIFICATIONS`.
+- 🔒 Pantalla de sesión en bloqueo opcional (`LockScreenSessionActivity`):
+  controles Compose sobre el keyguard sin duplicar `MediaSession`, respetando
+  el timeout de pantalla y pidiendo desbloqueo solo al abrir la app o el EQ.
+- 🪟 Funciones flotantes opcionales: píldora tipo *Dynamic Island* sobre otras
+  apps (`FloatingOverlayService`, con respeto a insets/cutout, redimensionado
+  dinámico, slider compacto y auto-colapso) y ventana compacta
+  (`BubbleActivity`).
+- 🎛️ Herramientas de reproducción extendidas: bucle A-B, temporizador de
+  apagado con fade-out, velocidad de reproducción (0.5x–2.0x), control de
+  volumen del sistema y detalles técnicos del archivo.
+- ⚙️ Pantalla de ajustes para tema, acentos, notificaciones, experiencia
+  flotante, controles en bloqueo y comportamiento de reproducción/audio.
 - 🎚️ Ecualizador paramétrico de 8/10 bandas con curva de respuesta en tiempo
   real y limitador anti-clipping.
 - 📝 Letras sincronizadas (embebidas o `.lrc`).
-- 🖼️ Portadas personalizables por canción o álbum.
+- 🖼️ Portadas personalizables por canción o álbum con soporte para imágenes
+  estáticas, SVG, GIF y WebP animado (Coil 3).
 - ⭐ Favoritos y playlists.
 
 ## Empezando
@@ -61,19 +79,22 @@ vía Koin. Cada capa vive en su propio paquete bajo
 
 | Módulo | Paquete | Descripción | Documentación |
 |---|---|---|---|
-| Core | `core/` | DI (Koin) y utilidades transversales | [docs/modules/CORE.md](docs/modules/CORE.md) |
-| Util | `core/util/` | Dispatchers de corrutinas, formateo | [docs/modules/UTIL.md](docs/modules/UTIL.md) |
-| Data | `data/` | Room, DataStore, escáner de MediaStore, artwork, letras | [docs/modules/DATA.md](docs/modules/DATA.md) |
-| Domain | `domain/` | Modelos e interfaces de repositorio | [docs/modules/DOMAIN.md](docs/modules/DOMAIN.md) |
-| Repository | `data/repository/` | Implementaciones concretas de los repositorios de dominio | [docs/modules/REPOSITORY.md](docs/modules/REPOSITORY.md) |
-| Player | `player/` | Servicio de reproducción Media3 y motor DSP del ecualizador | [docs/modules/PLAYER.md](docs/modules/PLAYER.md) |
-| UI | `ui/`, `navigation/` | Pantallas Compose, ViewModels y navegación | [docs/modules/UI.md](docs/modules/UI.md) |
+| Core | `core/` | DI (Koin) y utilidades transversales | [docs/CORE.md](CORE.md) |
+| Util | `core/util/` | Dispatchers de corrutinas, formateo | [docs/UTIL.md](UTIL.md) |
+| Data | `data/` | Room, DataStore, escáner de MediaStore, artwork, letras | [docs/DATA.md](DATA.md) |
+| Domain | `domain/` | Modelos e interfaces de repositorio | [docs/DOMAIN.md](DOMAIN.md) |
+| Repository | `data/repository/` | Implementaciones concretas de los repositorios de dominio | [docs/REPOSITORY.md](REPOSITORY.md) |
+| Player | `player/` | Servicio de reproducción Media3 y motor DSP del ecualizador | [docs/PLAYER.md](PLAYER.md) |
+| UI | `ui/`, `navigation/` | Pantallas Compose, ViewModels y navegación | [docs/UI.md](UI.md) |
 
 Documentación adicional:
 
-- [`docs/EQUALIZER_ARCHITECTURE.md`](docs/EQUALIZER_ARCHITECTURE.md) — diseño
+- [`docs/EQUALIZER_ARCHITECTURE.md`](EQUALIZER_ARCHITECTURE.md) — diseño
   detallado del motor DSP del ecualizador (filtros biquad, cascada,
   limitador).
+- [`docs/superpowers/specs/`](superpowers/specs/) — diseños de fase 1
+  (notificación única y artwork), fase 2 (*Dynamic Island*) y fase 3
+  (pantalla de sesión en bloqueo).
 
 ### Flujo de dependencias
 

@@ -10,10 +10,12 @@ import coil3.SingletonImageLoader
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
 import coil3.request.allowHardware
+import coil3.size.Precision
+import coil3.size.Scale
 import coil3.toBitmap
 import com.example.prism.core.util.DefaultDispatcherProvider
 import com.example.prism.core.util.DispatcherProvider
-import com.example.prism.data.artwork.AlbumArtFetcher
+import com.example.prism.data.artwork.ArtworkTier
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import kotlinx.coroutines.CoroutineScope
@@ -23,15 +25,10 @@ import kotlinx.coroutines.launch
  * A [BitmapLoader] for [androidx.media3.session.MediaSession] that delegates all bitmap
  * loading to Coil's [SingletonImageLoader].
  *
- * Media3's default [androidx.media3.datasource.DataSourceBitmapLoader] queries
- * `audio_albums` using the legacy `_data` column which was removed in Android 10 (Q),
- * causing a [android.database.sqlite.SQLiteException] on modern devices. This loader
- * replaces that path entirely by routing through Coil and [AlbumArtFetcher.UriFactory],
- * which handles `content://media/external/audio/albums/…` and `audio/media/…` URIs
- * correctly via `ContentResolver.loadThumbnail` and [android.media.MediaMetadataRetriever].
- *
- * Bitmaps for notifications **must not** be hardware-backed, so [allowHardware] is
- * explicitly set to `false` for every request dispatched by this loader.
+ * Handles internal `prism-art://` URIs, `file://` custom covers, and MediaStore URIs in-process
+ * through [com.example.prism.data.artwork.AlbumArtFetcher.UriFactory], returning a crisp
+ * `512 px` software [Bitmap] (`allowHardware(false)`) suitable for system notifications and
+ * lockscreen controls. Animated formats (GIF / animated WebP) are flattened to a static frame.
  */
 @UnstableApi
 class CoilBitmapLoader(
@@ -40,8 +37,12 @@ class CoilBitmapLoader(
     private val dispatchers: DispatcherProvider = DefaultDispatcherProvider(),
 ) : BitmapLoader {
 
+    companion object {
+        const val NOTIFICATION_ARTWORK_SIZE = 512
+    }
+
     override fun supportsMimeType(mimeType: String): Boolean =
-        mimeType.startsWith("image/")
+        mimeType.startsWith("image/", ignoreCase = true)
 
     override fun decodeBitmap(data: ByteArray): ListenableFuture<Bitmap> {
         val future = SettableFuture.create<Bitmap>()
@@ -50,12 +51,20 @@ class CoilBitmapLoader(
                 val imageLoader = SingletonImageLoader.get(context)
                 val request = ImageRequest.Builder(context)
                     .data(data)
-                    .size(AlbumArtFetcher.MASTER_ARTWORK_SIZE)
+                    .size(NOTIFICATION_ARTWORK_SIZE)
+                    .precision(Precision.INEXACT)
+                    .scale(Scale.FILL)
+                    .memoryCacheKeyExtras(mapOf("tier" to ArtworkTier.GRID.cacheKey))
                     .allowHardware(false) // Notification bitmaps must be software-rendered
                     .build()
                 val result = imageLoader.execute(request)
                 if (result is SuccessResult) {
-                    future.set(result.image.toBitmap())
+                    val bitmap = result.image.toBitmap(
+                        width = result.image.width.coerceIn(1, NOTIFICATION_ARTWORK_SIZE),
+                        height = result.image.height.coerceIn(1, NOTIFICATION_ARTWORK_SIZE),
+                        config = Bitmap.Config.ARGB_8888,
+                    )
+                    future.set(bitmap)
                 } else {
                     future.setException(
                         IllegalStateException("Coil returned a non-success result for byte array")
@@ -80,12 +89,20 @@ class CoilBitmapLoader(
                 val imageLoader = SingletonImageLoader.get(context)
                 val request = ImageRequest.Builder(context)
                     .data(uri)
-                    .size(AlbumArtFetcher.MASTER_ARTWORK_SIZE)
+                    .size(NOTIFICATION_ARTWORK_SIZE)
+                    .precision(Precision.INEXACT)
+                    .scale(Scale.FILL)
+                    .memoryCacheKeyExtras(mapOf("tier" to ArtworkTier.GRID.cacheKey))
                     .allowHardware(false) // Notification bitmaps must be software-rendered
                     .build()
                 val result = imageLoader.execute(request)
                 if (result is SuccessResult) {
-                    future.set(result.image.toBitmap())
+                    val bitmap = result.image.toBitmap(
+                        width = result.image.width.coerceIn(1, NOTIFICATION_ARTWORK_SIZE),
+                        height = result.image.height.coerceIn(1, NOTIFICATION_ARTWORK_SIZE),
+                        config = Bitmap.Config.ARGB_8888,
+                    )
+                    future.set(bitmap)
                 } else {
                     future.setException(
                         IllegalStateException("Coil returned a non-success result for URI: $uri")

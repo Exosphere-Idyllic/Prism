@@ -35,6 +35,8 @@ class LibraryRepositoryImpl(
     private val context: Context? = null,
     private val artworkStorage: ArtworkStorage? = null,
     private val onArtworkChanged: () -> Unit = {},
+    private val onSongArtworkUpdated: (songId: String) -> Unit = {},
+    private val onAlbumCoverUpdated: (albumId: Long) -> Unit = {},
     private val onOldArtworkReplaced: (oldUri: String) -> Unit = {},
 ) : LibraryRepository {
 
@@ -150,6 +152,7 @@ class LibraryRepositoryImpl(
             prev
         }
         onArtworkChanged()
+        onSongArtworkUpdated(songId)
         if (!oldUri.isNullOrEmpty() && oldUri != normalizedUri) {
             onOldArtworkReplaced(oldUri)
         }
@@ -167,6 +170,7 @@ class LibraryRepositoryImpl(
             prev
         }
         onArtworkChanged()
+        onAlbumCoverUpdated(albumId)
         if (!oldUri.isNullOrEmpty() && oldUri != normalizedUri) {
             onOldArtworkReplaced(oldUri)
         }

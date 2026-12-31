@@ -69,19 +69,13 @@ enum class MediaNotificationAction {
     NONE,
 }
 
-enum class QuickNotificationBehavior {
-    ALWAYS_WITH_SESSION,
-    ONLY_WHILE_PLAYING,
-}
-
 data class SettingsState(
     val themeMode: ThemeMode = ThemeMode.DARK,
     val dynamicColorEnabled: Boolean = false,
     val accentPreset: AccentPreset = AccentPreset.INDIGO,
     val quickControlsNotificationEnabled: Boolean = false,
     val floatingMode: FloatingExperienceMode = FloatingExperienceMode.OVERLAY,
-    // Notifications & Media3 Controls
-    val quickNotificationBehavior: QuickNotificationBehavior = QuickNotificationBehavior.ALWAYS_WITH_SESSION,
+    // Notifications & Media3 Controls (mediaNotif* apply only when native mode is active)
     val mediaNotifPrimaryExtra: MediaNotificationAction = MediaNotificationAction.SHUFFLE,
     val mediaNotifSecondaryExtra: MediaNotificationAction = MediaNotificationAction.FAVORITE,
     val mediaNotifUseSeekButtons: Boolean = false,
@@ -111,7 +105,6 @@ class SettingsPreferences(private val context: Context) {
     private val accentPresetKey = stringPreferencesKey("accent_preset")
     private val floatingModeKey = stringPreferencesKey("floating_mode")
 
-    private val quickNotifBehaviorKey = stringPreferencesKey("quick_notification_behavior")
     private val mediaNotifPrimaryExtraKey = stringPreferencesKey("media_notif_primary_extra")
     private val mediaNotifSecondaryExtraKey = stringPreferencesKey("media_notif_secondary_extra")
     private val mediaNotifUseSeekButtonsKey = booleanPreferencesKey("media_notif_use_seek_buttons")
@@ -147,9 +140,6 @@ class SettingsPreferences(private val context: Context) {
                 floatingMode = prefs[floatingModeKey]?.let { raw ->
                     FloatingExperienceMode.entries.firstOrNull { it.name == raw }
                 } ?: FloatingExperienceMode.OVERLAY,
-                quickNotificationBehavior = prefs[quickNotifBehaviorKey]?.let { raw ->
-                    QuickNotificationBehavior.entries.firstOrNull { it.name == raw }
-                } ?: QuickNotificationBehavior.ALWAYS_WITH_SESSION,
                 mediaNotifPrimaryExtra = prefs[mediaNotifPrimaryExtraKey]?.let { raw ->
                     MediaNotificationAction.entries.firstOrNull { it.name == raw }
                 } ?: MediaNotificationAction.SHUFFLE,
@@ -194,10 +184,6 @@ class SettingsPreferences(private val context: Context) {
 
     suspend fun setFloatingMode(mode: FloatingExperienceMode) {
         editSafely { it[floatingModeKey] = mode.name }
-    }
-
-    suspend fun setQuickNotificationBehavior(behavior: QuickNotificationBehavior) {
-        editSafely { it[quickNotifBehaviorKey] = behavior.name }
     }
 
     suspend fun setMediaNotifPrimaryExtra(action: MediaNotificationAction) {

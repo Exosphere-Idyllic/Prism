@@ -179,7 +179,7 @@ fun AlbumDetailContent(
                                     coverUri = coverPath.ifEmpty { firstSong?.artworkUri ?: "" },
                                     customCoverUri = customCoverUri.ifEmpty { firstSong?.customArtworkUri ?: "" },
                                     contentDescription = stringResource(R.string.cd_album_art),
-                                    size = 256,
+                                    size = 512,
                                     modifier = Modifier.fillMaxSize()
                                 )
                                 ArtworkEditBadge(

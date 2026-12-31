@@ -33,7 +33,7 @@ import com.example.prism.data.preferences.SettingsState
 import com.example.prism.data.preferences.ThemeMode
 import com.example.prism.domain.repository.PlaylistRepository
 import com.example.prism.player.PlaybackManager
-import com.example.prism.player.notification.IndependentNotificationManager
+import com.example.prism.player.notification.NotificationConstants
 import com.example.prism.ui.floating.DynamicIslandOverlay
 import com.example.prism.ui.theme.PrismTheme
 import kotlinx.coroutines.launch
@@ -181,7 +181,7 @@ class FloatingOverlayService : LifecycleService(), SavedStateRegistryOwner {
                         },
                         onOpenApp = { openMainActivity(target = null) },
                         onOpenEqualizer = {
-                            openMainActivity(target = IndependentNotificationManager.NAV_TARGET_EQUALIZER)
+                            openMainActivity(target = NotificationConstants.NAV_TARGET_EQUALIZER)
                         },
                         onClose = { floatingController.hide() },
                         onDrag = { dx, dy ->
@@ -309,7 +309,7 @@ class FloatingOverlayService : LifecycleService(), SavedStateRegistryOwner {
         val intent = Intent(this@FloatingOverlayService, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
             if (target != null) {
-                putExtra(IndependentNotificationManager.EXTRA_NAV_TARGET, target)
+                putExtra(NotificationConstants.EXTRA_NAV_TARGET, target)
             }
         }
         startActivity(intent)

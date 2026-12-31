@@ -57,6 +57,7 @@ data class SongListItemLabels(
     val moreOptionsDesc: String,
     val addToPlaylistLabel: String,
     val changeArtworkLabel: String,
+    val songDetailsLabel: String,
 )
 
 @Composable
@@ -66,13 +67,15 @@ fun rememberSongListItemLabels(): SongListItemLabels {
     val moreOptionsDesc = stringResource(R.string.cd_more_options)
     val addToPlaylistLabel = stringResource(R.string.add_to_playlist_title)
     val changeArtworkLabel = stringResource(R.string.change_artwork)
-    return remember(albumArtDesc, favoriteDesc, moreOptionsDesc, addToPlaylistLabel, changeArtworkLabel) {
+    val songDetailsLabel = stringResource(R.string.song_details_title)
+    return remember(albumArtDesc, favoriteDesc, moreOptionsDesc, addToPlaylistLabel, changeArtworkLabel, songDetailsLabel) {
         SongListItemLabels(
             albumArtDesc = albumArtDesc,
             favoriteDesc = favoriteDesc,
             moreOptionsDesc = moreOptionsDesc,
             addToPlaylistLabel = addToPlaylistLabel,
             changeArtworkLabel = changeArtworkLabel,
+            songDetailsLabel = songDetailsLabel,
         )
     }
 }
@@ -89,6 +92,7 @@ fun SongList(
     modifier: Modifier = Modifier,
     listState: LazyListState = rememberLazyListState(),
     onEditArtwork: ((Song) -> Unit)? = null,
+    onShowDetails: ((Song) -> Unit)? = null,
 ) {
     val defaultCoverPainters = rememberDefaultCoverPainters()
     val itemLabels = rememberSongListItemLabels()
@@ -127,6 +131,7 @@ fun SongList(
                     onFavoriteToggle = onFavoriteToggle,
                     onAddToPlaylist = onAddToPlaylist,
                     onEditArtwork = onEditArtwork,
+                    onShowDetails = onShowDetails,
                     defaultCoverPainters = defaultCoverPainters,
                     labels = itemLabels,
                 )
@@ -145,6 +150,7 @@ fun SongListItem(
     onFavoriteToggle: (Song) -> Unit,
     onAddToPlaylist: ((Song) -> Unit)? = null,
     onEditArtwork: ((Song) -> Unit)? = null,
+    onShowDetails: ((Song) -> Unit)? = null,
     defaultCoverPainters: ImmutableList<Painter>? = null,
     customTrailingAction: (@Composable (Song) -> Unit)? = null,
     labels: SongListItemLabels = rememberSongListItemLabels(),
@@ -166,7 +172,7 @@ fun SongListItem(
         SongArtwork(
             song = song,
             contentDescription = labels.albumArtDesc,
-            size = 100,
+            size = 192,
             crossfade = false,
             defaultCoverPainters = defaultCoverPainters,
             modifier = Modifier
@@ -228,7 +234,7 @@ fun SongListItem(
         // Custom trailing action or More options
         if (customTrailingAction != null) {
             customTrailingAction(song)
-        } else if (onAddToPlaylist != null || onEditArtwork != null) {
+        } else if (onAddToPlaylist != null || onEditArtwork != null || onShowDetails != null) {
             Box {
                 IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(40.dp)) {
                     Icon(
@@ -273,6 +279,21 @@ fun SongListItem(
                                 onClick = {
                                     menuExpanded = false
                                     onEditArtwork(song)
+                                }
+                            )
+                        }
+                        if (onShowDetails != null) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        labels.songDetailsLabel,
+                                        color = AppTextPrimary,
+                                        fontSize = 14.sp
+                                    )
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    onShowDetails(song)
                                 }
                             )
                         }

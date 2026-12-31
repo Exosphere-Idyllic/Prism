@@ -1,9 +1,12 @@
 package com.example.prism.ui.player.components
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -18,11 +21,16 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.LocalInspectionMode
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.prism.core.util.formatTime
+import com.example.prism.player.ABLoopState
 import com.example.prism.player.ProgressState
 import com.example.prism.ui.theme.AppAccent
 import com.example.prism.ui.theme.AppAccentSoft
@@ -38,6 +46,7 @@ fun PlaybackProgress(
     progressStateFlow: StateFlow<ProgressState>,
     onSeek: (Long) -> Unit,
     modifier: Modifier = Modifier,
+    abLoopState: ABLoopState = ABLoopState.Off,
 ) {
     if (LocalInspectionMode.current) {
         val snapshot = progressStateFlow.value
@@ -49,6 +58,7 @@ fun PlaybackProgress(
             durationMs = snapshot.duration,
             onValueChange = {},
             onValueChangeFinished = {},
+            abLoopState = abLoopState,
             modifier = modifier,
         )
         return
@@ -63,7 +73,6 @@ fun PlaybackProgress(
     var durationMs by remember { mutableLongStateOf(progressStateFlow.value.duration) }
     var rawPositionMs by remember { mutableLongStateOf(progressStateFlow.value.currentPosition) }
 
-    // Collect duration changes only when duration actually changes.
     LaunchedEffect(progressStateFlow) {
         progressStateFlow
             .distinctUntilChangedBy { it.duration }
@@ -72,7 +81,6 @@ fun PlaybackProgress(
             }
     }
 
-    // Collect position updates — skip them while dragging so thumb doesn't fight input.
     LaunchedEffect(progressStateFlow) {
         progressStateFlow
             .distinctUntilChangedBy { it.currentPosition }
@@ -81,7 +89,6 @@ fun PlaybackProgress(
             }
     }
 
-    // Resolve optimistic seek once real position converges on the target.
     LaunchedEffect(rawPositionMs) {
         optimisticSeekMs?.let { target ->
             if (kotlin.math.abs(rawPositionMs - target) < 1000L) {
@@ -133,6 +140,7 @@ fun PlaybackProgress(
         durationMs = durationMs,
         onValueChange = onValueChange,
         onValueChangeFinished = onValueChangeFinished,
+        abLoopState = abLoopState,
         modifier = modifier,
     )
 }
@@ -145,21 +153,69 @@ fun PlaybackProgressBar(
     onValueChange: (Float) -> Unit,
     onValueChangeFinished: () -> Unit,
     modifier: Modifier = Modifier,
+    abLoopState: ABLoopState = ABLoopState.Off,
 ) {
     val sliderColors = SliderDefaults.colors(
         thumbColor = AppAccentSoft,
         activeTrackColor = AppAccent,
         inactiveTrackColor = AppTrackBg,
     )
+    val safeDuration = durationMs.coerceAtLeast(1L)
 
     Column(modifier = modifier.fillMaxWidth()) {
-        Slider(
-            value = progressFraction,
-            onValueChange = onValueChange,
-            onValueChangeFinished = onValueChangeFinished,
-            colors = sliderColors,
-            modifier = Modifier.fillMaxWidth(),
-        )
+        Box(modifier = Modifier.fillMaxWidth()) {
+            if (abLoopState !is ABLoopState.Off && durationMs > 0L) {
+                Spacer(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(10.dp)
+                        .padding(horizontal = 10.dp)
+                        .drawBehind {
+                            val barTop = size.height / 2f
+                            when (abLoopState) {
+                                is ABLoopState.PointASet -> {
+                                    val aFrac = (abLoopState.startMs.toFloat() / safeDuration).coerceIn(0f, 1f)
+                                    val ax = size.width * aFrac
+                                    drawRect(
+                                        color = AppAccentSoft,
+                                        topLeft = Offset(ax - 1.5.dp.toPx(), barTop - 4.dp.toPx()),
+                                        size = Size(3.dp.toPx(), 8.dp.toPx()),
+                                    )
+                                }
+                                is ABLoopState.Active -> {
+                                    val aFrac = (abLoopState.startMs.toFloat() / safeDuration).coerceIn(0f, 1f)
+                                    val bFrac = (abLoopState.endMs.toFloat() / safeDuration).coerceIn(0f, 1f)
+                                    val ax = size.width * aFrac
+                                    val bx = size.width * bFrac
+                                    drawRect(
+                                        color = AppAccentSoft.copy(alpha = 0.4f),
+                                        topLeft = Offset(ax, barTop - 2.dp.toPx()),
+                                        size = Size((bx - ax).coerceAtLeast(2f), 4.dp.toPx()),
+                                    )
+                                    drawRect(
+                                        color = AppAccentSoft,
+                                        topLeft = Offset(ax - 1.5.dp.toPx(), barTop - 4.dp.toPx()),
+                                        size = Size(3.dp.toPx(), 8.dp.toPx()),
+                                    )
+                                    drawRect(
+                                        color = AppAccentSoft,
+                                        topLeft = Offset(bx - 1.5.dp.toPx(), barTop - 4.dp.toPx()),
+                                        size = Size(3.dp.toPx(), 8.dp.toPx()),
+                                    )
+                                }
+                                ABLoopState.Off -> Unit
+                            }
+                        }
+                )
+            }
+            Slider(
+                value = progressFraction,
+                onValueChange = onValueChange,
+                onValueChangeFinished = onValueChangeFinished,
+                colors = sliderColors,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -171,6 +227,21 @@ fun PlaybackProgressBar(
                 color = AppTextSecondary,
                 fontSize = 12.sp,
             )
+            when (abLoopState) {
+                is ABLoopState.PointASet -> Text(
+                    text = "A ${formatTime(abLoopState.startMs)} → …",
+                    color = AppAccentSoft,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                is ABLoopState.Active -> Text(
+                    text = "A ${formatTime(abLoopState.startMs)} – B ${formatTime(abLoopState.endMs)}",
+                    color = AppAccentSoft,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                ABLoopState.Off -> Unit
+            }
             Text(
                 text = formatTime(durationMs),
                 color = AppTextSecondary,
@@ -190,6 +261,7 @@ private fun PlaybackProgressBarPreview() {
             durationMs = 243_000L,
             onValueChange = {},
             onValueChangeFinished = {},
+            abLoopState = ABLoopState.Active(songId = "1", startMs = 40_000L, endMs = 140_000L),
         )
     }
 }
